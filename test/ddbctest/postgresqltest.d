@@ -38,18 +38,28 @@ version(PostgresTests) {
             );
         }
 
-        /// Drivers can be created from several threads at once: the first one loads libpq under a lock, and the
-        /// driver registry is locked too (#269).
+        /// Drivers can be looked up and created from several threads at once (the driver registry is locked, #269).
+        /// The URL picks the driver this build has: the libpq one when it is compiled in. (libpq's first load isn't
+        /// covered: the fixture's connection has loaded it before the test runs.)
         @Test
         public void testDriversFromThreads() {
             import core.thread : ThreadGroup;
             import ddbc.common : DriverFactory;
+            import ddbc.core : Driver;
 
             auto group = new ThreadGroup;
             foreach (n; 0 .. 4)
                 group.create({
-                    foreach (i; 0 .. 50)
-                        assert(DriverFactory.createDriver("postgresql") !is null);
+                    foreach (i; 0 .. 50) {
+                        Driver d = DriverFactory.createDriverForURL("ddbc:postgresql://localhost/testdb");
+                        version (USE_PGSQL) {
+                            import ddbc.drivers.pgsqlddbc : PGSQLDriver;
+                            assert(cast(PGSQLDriver) d !is null, typeid(d).name);
+                        } else {
+                            import ddbc.drivers.pgnativeddbc : PGNativeDriver;
+                            assert(cast(PGNativeDriver) d !is null, typeid(d).name);
+                        }
+                    }
                 });
             group.joinAll();
         }

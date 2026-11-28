@@ -77,8 +77,6 @@ class DriverFactory {
     static Driver createDriverForURL(string url) {
         return createDriver(extractDriverNameFromURL(url));
     }
-    /// Factory method to create driver by registered name, e.g. "mysql", "postgresql", "sqlite"
-    /// List of available drivers depend on configuration
     /// Whether a driver is registered under `name` (it depends on the configuration).
     static bool isRegistered(string name) {
         bool found;
