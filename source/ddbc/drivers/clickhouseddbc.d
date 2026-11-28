@@ -1694,7 +1694,7 @@ version (USE_CLICKHOUSE)
         }
     }
 
-    __gshared static this()
+    shared static this()
     {
         DriverFactory.registerDriverFactory("clickhouse", delegate() { return new ClickHouseDriver(); });
     }

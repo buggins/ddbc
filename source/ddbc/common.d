@@ -55,34 +55,71 @@ alias DriverFactoryDelegate = Driver delegate();
 /// DDBC Driver factory.
 /// Can create driver by name or DDBC URL.
 class DriverFactory {
+    // Only touched inside `locked`: drivers register from `shared static this()`, applications may register and look
+    // up drivers from any thread (#269).
     private __gshared static DriverFactoryDelegate[string] _factoryMap;
 
+    // Runs `action` under the one lock that guards `_factoryMap`: a single `synchronized` statement, so one mutex
+    // (not a template: each instantiation would get a mutex of its own).
+    private static void locked(scope void delegate() action) {
+        synchronized {
+            action();
+        }
+    }
+
     /// Registers driver factory by URL prefix, e.g. "mysql", "postgresql", "sqlite"
-    /// Use this method to register your own custom drivers
+    /// Use this method to register your own custom drivers. It may be called from any thread.
     static void registerDriverFactory(string name, DriverFactoryDelegate factoryDelegate) {
-        _factoryMap[name] = factoryDelegate;
+        locked(() { _factoryMap[name] = factoryDelegate; });
     }
     /// Factory method to create driver by registered name found in ddbc url, e.g. "mysql", "postgresql", "sqlite"
     /// List of available drivers depend on configuration
     static Driver createDriverForURL(string url) {
         return createDriver(extractDriverNameFromURL(url));
     }
-    /// Factory method to create driver by registered name, e.g. "mysql", "postgresql", "sqlite"
-    /// List of available drivers depend on configuration
     /// Whether a driver is registered under `name` (it depends on the configuration).
     static bool isRegistered(string name) {
-        return (name in _factoryMap) !is null;
+        bool found;
+        locked(() { found = (name in _factoryMap) !is null; });
+        return found;
     }
     /// Factory method to create driver by registered name, e.g. "mysql", "postgresql", "sqlite"
     /// List of available drivers depend on configuration
     static Driver createDriver(string driverName) {
-        if (auto p = (driverName in _factoryMap)) {
-            // found: call delegate to create driver
-            return (*p)();
-        } else {
+        DriverFactoryDelegate factory;
+        locked(() {
+            if (auto p = driverName in _factoryMap)
+                factory = *p;
+        });
+        if (factory is null)
             throw new SQLException("DriverFactory: driver is not found for name \"" ~ driverName ~ "\"");
-        }
+        return factory(); // outside the lock: a driver's constructor may load a library
     }
+}
+
+// Registration and lookup from several threads at once (#269): the map is locked, so the threads neither crash nor
+// lose an entry.
+unittest {
+    import core.thread : ThreadGroup;
+    import std.conv : to;
+    import std.functional : toDelegate;
+
+    static Driver none() { return null; }
+    static void delegate() worker(int n) { // (a closure per thread: a loop variable would be shared)
+        return () {
+            foreach (i; 0 .. 300) {
+                DriverFactory.registerDriverFactory("ddbc-test-269-" ~ to!string(n * 1000 + i), toDelegate(&none));
+                DriverFactory.isRegistered("ddbc-test-269-" ~ to!string(i));
+            }
+        };
+    }
+    auto group = new ThreadGroup;
+    foreach (n; 0 .. 4)
+        group.create(worker(n));
+    group.joinAll();
+    foreach (n; 0 .. 4)
+        foreach (i; 0 .. 300)
+            assert(DriverFactory.isRegistered("ddbc-test-269-" ~ to!string(n * 1000 + i)));
 }
 
 /// To be called on connection close

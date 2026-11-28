@@ -392,7 +392,7 @@ public:
 
             conn.close();
             closed = true;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg, conn.closed);
         }
     }
@@ -428,7 +428,7 @@ public:
             MySQLStatement stmt = new MySQLStatement(this);
     		activeStatements ~= stmt;
             return stmt;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -444,7 +444,7 @@ public:
             MySQLPreparedStatement stmt = new MySQLPreparedStatement(this, sql);
             activeStatements ~= stmt;
             return stmt;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw failure(e, e.msg ~ " while execution of query " ~ sql);
         }
     }
@@ -466,7 +466,7 @@ public:
         try {
             conn.selectDB(catalog);
             dbName = catalog;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw failure(e, e.msg);
         }
     }
@@ -491,7 +491,7 @@ public:
             scope(exit) stmt.close();
             stmt.executeUpdate("ROLLBACK");
             transactionStarted = false;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             // ROLLBACK found the connection dead (e.g. closed by the server while idle): rolled back all the same
             if (!autocommit && conn.closed) {
                 restoreSession();
@@ -531,7 +531,7 @@ public:
             stmt.executeUpdate("SET autocommit=" ~ (autoCommit ? "1" : "0"));
             this.autocommit = autoCommit;
             transactionStarted = false;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -563,7 +563,7 @@ public:
             } else {
                 return TransactionIsolation.REPEATABLE_READ;  // MySQL default
             }
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -598,7 +598,7 @@ public:
             }
             stmt.executeUpdate("SET SESSION TRANSACTION ISOLATION LEVEL " ~ levelName);
             sessionIsolation = levelName;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -698,7 +698,7 @@ public:
     	    resultSet = new MySQLResultSet(this, results, createMetadata(conn.getConnection().resultFieldDescriptions));
 	        conn.statementRan(); // after the rows are read (the result set reads them all)
         	return resultSet;
-		} catch (Throwable e) {
+		} catch (Exception e) {
             throw conn.failure(e, e.msg ~ " - while execution of query " ~ queryString);
         }
 	}
@@ -716,7 +716,7 @@ public:
 			rowsAffected = exec(conn.getConnection(), query);
 			conn.statementRan();
 	        return cast(int)rowsAffected;
-		} catch (Throwable e) {
+		} catch (Exception e) {
 			throw conn.failure(e, e.msg ~ " - while execution of query " ~ query);
 		}
     }
@@ -731,7 +731,7 @@ public:
     		conn.statementRan();
     		insertId = Variant(conn.getConnection().lastInsertID);
     		return cast(int)rowsAffected;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw conn.failure(e, e.msg ~ " - while execution of query " ~ query);
         }
 	}
@@ -743,7 +743,7 @@ public:
             closeResultSet();
             closed = true;
             conn.onStatementClosed(this);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -768,7 +768,7 @@ class MySQLPreparedStatement : MySQLStatement, PreparedStatement {
         try {
             this.statement = prepare(conn.getConnection(), queryString);
             this.paramCount = this.statement.numArgs;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg, conn.getConnection().closed);
         }
     }
@@ -797,7 +797,7 @@ public:
                 metadata = createMetadata(this.statement.preparedFieldDescriptions);
             }
             return metadata;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -812,7 +812,7 @@ public:
                 paramMetadata = createMetadata(this.statement.preparedParamDescriptions);
             }
             return paramMetadata;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -828,7 +828,7 @@ public:
             rowsAffected = conn.getConnection().exec(statement);
             conn.statementRan();
             return cast(int)rowsAffected;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw conn.failure(e, e.msg);
         }
     }
@@ -845,7 +845,7 @@ public:
     		conn.statementRan();
     		insertId = conn.getConnection().lastInsertID;
     		return cast(int)rowsAffected;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw conn.failure(e, e.msg);
         }
 	}
@@ -864,7 +864,7 @@ public:
             resultSet = new MySQLResultSet(this, results, getMetaData());
             conn.statementRan(); // after the rows are read (the result set reads them all)
             return resultSet;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw conn.failure(e, e.msg);
         }
     }
@@ -876,7 +876,7 @@ public:
         try {
             for (int i = 1; i <= paramCount; i++)
                 setNull(i);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -888,7 +888,7 @@ public:
         checkIndex(parameterIndex);
         try {
     		this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
 	}
@@ -899,7 +899,7 @@ public:
         checkIndex(parameterIndex);
         try {
     		this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
 	}
@@ -910,7 +910,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -921,7 +921,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -932,7 +932,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -943,7 +943,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -954,7 +954,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -965,7 +965,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -976,7 +976,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -987,7 +987,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -998,7 +998,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1013,7 +1013,7 @@ public:
             } else {
                 this.statement.setArg(parameterIndex-1, x);
             }
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1028,7 +1028,7 @@ public:
             } else {
                 this.statement.setArg(parameterIndex-1, x);
             }
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1047,7 +1047,7 @@ public:
             } else {
                 this.statement.setArg(parameterIndex-1, x);
             }
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1059,7 +1059,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1071,7 +1071,7 @@ public:
 		checkIndex(parameterIndex);
         try {
 		    this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
 	}
@@ -1082,7 +1082,7 @@ public:
 		checkIndex(parameterIndex);
         try {
     		this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
 	}
@@ -1093,7 +1093,7 @@ public:
 		checkIndex(parameterIndex);
         try {
 		    this.statement.setArg(parameterIndex-1, x);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
 	}
@@ -1112,7 +1112,7 @@ public:
             } else {
                 this.statement.setArg(parameterIndex-1, x);
             }
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1123,7 +1123,7 @@ public:
         checkIndex(parameterIndex);
         try {
             this.statement.setNullArg(parameterIndex-1);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1133,7 +1133,7 @@ public:
         scope(exit) unlock();
         try {
             setNull(parameterIndex);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1192,7 +1192,7 @@ public:
                 this.columnMap[key] = cast(int)val;
 			}
             this.columnCount = cast(int)results.colNames.length;
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
     }
@@ -1452,7 +1452,7 @@ public:
         try {
             import ddbc.drivers.utils : parseSysTime;
             return parseSysTime(s);
-        } catch (Throwable e) {
+        } catch (Exception e) {
             throw new SQLException("Cannot convert " ~ to!string(columnIndex) ~ ": '" ~ s ~ "' to SysTime");
         }
     }
@@ -1567,7 +1567,7 @@ class MySQLDriver : Driver {
 }
 
 
-__gshared static this() {
+shared static this() {
     // register MySQLDriver
     import ddbc.common;
     DriverFactory.registerDriverFactory("mysql", delegate() { return new MySQLDriver(); });

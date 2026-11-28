@@ -1564,7 +1564,7 @@ version (USE_ORACLE)
         }
     }
 
-    __gshared static this()
+    shared static this()
     {
         DriverFactory.registerDriverFactory("oracle", delegate() { return new OracleDriver(); });
     }

@@ -367,6 +367,29 @@ version(USE_MYSQL) {
             assert(!stmt.executeQuery("SELECT id FROM records WHERE name IN ('Eve', 'Fay')").next());
         }
 
+        /// An `Error` from mysql-native reaches the caller unchanged, not as an `SQLException` (#269). mysql-native
+        /// 3.1 asserts on JSON columns (mysql-d/mysql-native#285); a version with the fix returns the value instead.
+        @Test
+        public void testErrorIsNotConverted() {
+            import std.exception : collectException;
+            import ddbc.common : createConnection;
+
+            Connection own = createConnection(
+                "ddbc:mysql://localhost:%s/testdb?user=testuser,password=passw0rd".format(environment.get("MYSQL_PORT", "3306")));
+            Statement stmt = own.createStatement();
+            // (a test may look at an Error; after one, the connection is broken and isn't touched again: the server
+            // drops it when the test ends)
+            Throwable t = collectException!Throwable({
+                auto rs = stmt.executeQuery("SELECT JSON_ARRAY(1, 2) AS j");
+                while (rs.next()) {
+                }
+            }());
+            assert(t is null || cast(Error) t !is null,
+                "expected the value or an Error, got " ~ typeid(t).name ~ ": " ~ t.msg);
+            if (t is null)
+                own.close();
+        }
+
         @Test
         public void testTransactionIsolation() {
             // Setting isolation level is only effective in transactions.
