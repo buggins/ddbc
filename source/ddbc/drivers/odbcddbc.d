@@ -912,7 +912,7 @@ version (USE_ODBC)
                 activeStatements ~= stmt;
                 return stmt;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg);
             }
@@ -932,7 +932,7 @@ version (USE_ODBC)
                 activeStatements ~= stmt;
                 return stmt;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg ~ " while execution of query " ~ sql);
             }
@@ -1218,7 +1218,7 @@ version (USE_ODBC)
             }
             catch (SQLException e) // already names the query
                 throw e;
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg ~ " - while execution of query " ~ query);
             }
@@ -1601,7 +1601,7 @@ version (USE_ODBC)
                 paramCount = v;
                 params.length = v;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg);
             }
@@ -1657,7 +1657,7 @@ version (USE_ODBC)
                 finishBatch();
                 return cast(int) rowsAffected;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg);
             }
@@ -1697,7 +1697,7 @@ version (USE_ODBC)
                 insertId = getColumn(1).value;
                 return cast(int) rowsAffected;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg);
             }
@@ -1722,7 +1722,7 @@ version (USE_ODBC)
                 resultSet = new ODBCResultSet(this);
                 return resultSet;
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 SQLFreeStmt(stmt, SQL_CLOSE); // a cursor opened before the failure
                 throw odbcError(e, e.msg);
@@ -1740,7 +1740,7 @@ version (USE_ODBC)
                 for (int i = 1; i <= paramCount; i++)
                     setNull(i);
             }
-            catch (Throwable e)
+            catch (Exception e)
             {
                 throw odbcError(e, e.msg);
             }
@@ -2706,7 +2706,7 @@ version (USE_ODBC)
     //     }
     // }
 
-    __gshared static this() {
+    shared static this() {
         // register ODBCDriver
         import ddbc.common;
 

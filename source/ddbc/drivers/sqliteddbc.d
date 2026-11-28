@@ -1431,7 +1431,7 @@ version(USE_SQLITE) {
                 if (isLegacyDate(s))
                     return SysTime(DateTime(Date.fromISOString(s), TimeOfDay()), UTC());
                 return parseSysTime(s);
-            } catch (Throwable e) {
+            } catch (Exception e) {
                 throw new SQLException("Cannot convert '" ~ s ~ "' to SysTime");
             }
         }
@@ -1448,7 +1448,7 @@ version(USE_SQLITE) {
                 if (isLegacyDate(s))
                     return DateTime(Date.fromISOString(s), TimeOfDay());
                 return writtenDateTime(s);
-            } catch (Throwable e) {
+            } catch (Exception e) {
                 throw new SQLException("Cannot convert '" ~ s ~ "' to DateTime");
             }
         }
@@ -1475,7 +1475,7 @@ version(USE_SQLITE) {
                             return writtenDateTime(s).date;
                         break;
                 }
-            } catch (Throwable e) {
+            } catch (Exception e) {
                 throw new SQLException("Cannot convert string to Date - " ~ s);
             }
             throw new SQLException("Cannot convert string to Date - " ~ s);
@@ -1497,7 +1497,7 @@ version(USE_SQLITE) {
                 if (isLegacyDate(s) || isDateOnly(s))
                     throw new DateTimeException("not a time of day: " ~ s);
                 return writtenDateTime(s).timeOfDay;
-            } catch (Throwable e) {
+            } catch (Exception e) {
                 throw new SQLException("Cannot convert string to TimeOfDay - " ~ s);
             }
         }
@@ -1861,10 +1861,29 @@ version(USE_SQLITE) {
         assert(rs.next() && rs.getInt(1) == 0);
     }
 
-    __gshared static this() {
+    shared static this() {
         // register SQLiteDriver
         import ddbc.common;
         DriverFactory.registerDriverFactory("sqlite", delegate() { return new SQLITEDriver(); });
+    }
+
+    // Drivers register once per process (#269): a factory the application sets stays in place when a thread starts.
+    // With a per-thread module constructor (`__gshared static this()`), the new thread registered the default again.
+    unittest {
+        import core.atomic : atomicLoad, atomicOp;
+        import core.thread : Thread;
+        import ddbc.common : DriverFactory;
+
+        static shared int calls;
+        DriverFactory.registerDriverFactory("sqlite", delegate() {
+            atomicOp!"+="(calls, 1);
+            return cast(Driver) new SQLITEDriver();
+        });
+        scope(exit) DriverFactory.registerDriverFactory("sqlite", delegate() { return cast(Driver) new SQLITEDriver(); });
+        auto t = new Thread({ DriverFactory.createDriver("sqlite"); });
+        t.start();
+        t.join();
+        assert(atomicLoad(calls) == 1, "the new thread didn't use the application's factory");
     }
 
 }

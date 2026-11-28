@@ -1586,7 +1586,7 @@ version (USE_PGNATIVE)
         }
     }
 
-    __gshared static this()
+    shared static this()
     {
         DriverFactory.registerDriverFactory("pgnative", delegate() { return new PGNativeDriver(); });
     }

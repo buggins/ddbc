@@ -38,6 +38,22 @@ version(PostgresTests) {
             );
         }
 
+        /// Drivers can be created from several threads at once: the first one loads libpq under a lock, and the
+        /// driver registry is locked too (#269).
+        @Test
+        public void testDriversFromThreads() {
+            import core.thread : ThreadGroup;
+            import ddbc.common : DriverFactory;
+
+            auto group = new ThreadGroup;
+            foreach (n; 0 .. 4)
+                group.create({
+                    foreach (i; 0 .. 50)
+                        assert(DriverFactory.createDriver("postgresql") !is null);
+                });
+            group.joinAll();
+        }
+
         /// Statement.cancel() and the query timeout (#247).
         @Test
         public void testCancelAndTimeout() {

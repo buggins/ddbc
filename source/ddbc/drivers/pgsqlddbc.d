@@ -1813,12 +1813,14 @@ version(USE_PGSQL) {
     //props.setProperty("password","secret");
     //props.setProperty("ssl","true");
     //Connection conn = DriverManager.getConnection(url, props);
-    private __gshared static bool _pqIsLoaded = false;
+    private __gshared static bool _pqIsLoaded = false; // only touched inside the synchronized block below (#269)
     class PGSQLDriver : Driver {
         this() {
-            if (!_pqIsLoaded) {
-                DerelictPQ.load();
-                _pqIsLoaded = true;
+            synchronized { // two threads creating their first driver load libpq once
+                if (!_pqIsLoaded) {
+                    DerelictPQ.load();
+                    _pqIsLoaded = true;
+                }
             }
         }
     	// helper function
@@ -1839,7 +1841,7 @@ version(USE_PGSQL) {
     	}
     }
 
-    __gshared static this() {
+    shared static this() {
         // register PGSQLDriver
         import ddbc.common;
         DriverFactory.registerDriverFactory("postgresql", delegate() { return new PGSQLDriver(); });

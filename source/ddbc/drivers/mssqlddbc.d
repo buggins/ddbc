@@ -1762,7 +1762,7 @@ version (USE_MSSQL)
         }
     }
 
-    __gshared static this()
+    shared static this()
     {
         DriverFactory.registerDriverFactory("mssql", delegate() { return new MSSQLDriver(); });
         DriverFactory.registerDriverFactory("sqlserver", delegate() { return new MSSQLDriver(); });

@@ -228,6 +228,9 @@ not be worth a retry (e.g. a duplicate key), already had its class.
 | ODBC | the driver's (HY008, operation canceled, becomes 57014) | native code | class 40 | HYT00, HYT01 (SQL Server's lock timeout 1222 arrives as 42000) | class 08 |
 
 Network failures and failed connects are `SQLNonTransientConnectionException` in every driver (08006, 08001).
+An `Error` from a client library (a failed assert, a range error) is not turned into an `SQLException`: it reaches
+the caller unchanged (#269). The connection may then be in a broken state, so an application that catches the
+`Error` and goes on must close that connection, not return it to a pool.
 PostgreSQL, MySQL and SQL Server roll back (or abort) the whole transaction on a deadlock; Oracle rolls back only the
 statement, so the transaction's earlier work stays until `rollback()`.
 
