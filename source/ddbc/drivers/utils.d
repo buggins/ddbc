@@ -28,7 +28,6 @@ private import std.format : formattedRead;
 private import std.algorithm : canFind;
 private import ddbc.core : makeSQLException, SQLErrorKind, SQLException;
 private import dbwire.exception : DbException;
-version (unittest) private import ddbc.core : SQLNonTransientConnectionException, SQLTransactionRollbackException;
 
 /**
  * The query timeout of a driver's statement (#247): `setQueryTimeout` and `getQueryTimeout` for a class with a
@@ -227,6 +226,7 @@ SQLException connectFailure(DbException e, string sqlState = null, int errorCode
 }
 
 unittest {
+    import ddbc.core : SQLNonTransientConnectionException, SQLTransactionRollbackException;
     import dbwire.exception : ClientException, ConnectionException, ProtocolException;
 
     auto e = connectorError(new ConnectionException("reset"), "reset - while executing SELECT 1");
