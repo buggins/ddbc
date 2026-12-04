@@ -31,6 +31,21 @@ class SQLiteTest : DdbcTestFixture {
         );
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/220
+    public void testPodsRanges() {
+        import ddbc.test.common : checkPodsRanges;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+        stmt.executeUpdate("CREATE TABLE pods_item (id INTEGER PRIMARY KEY, name TEXT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+        checkPodsRanges(conn);
+    }
+
     /// Statement.cancel() and the query timeout (#247).
     @Test
     public void testCancelAndTimeout() {

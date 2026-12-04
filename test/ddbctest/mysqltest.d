@@ -30,6 +30,21 @@ version(USE_MYSQL) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/220
+        public void testPodsRanges() {
+            import ddbc.test.common : checkPodsRanges;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("CREATE TABLE pods_item (id BIGINT PRIMARY KEY, name VARCHAR(10))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+            checkPodsRanges(conn);
+        }
+
         /// The pool ends a transaction started with START TRANSACTION while auto-commit is on (#245).
         @Test
         public void testPoolEndsSqlTransaction() {

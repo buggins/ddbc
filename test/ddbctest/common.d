@@ -71,6 +71,95 @@ class DdbcTestFixture {
     }
 }
 
+/// The entity of `checkPodsRanges`: table `pods_item`.
+struct PodsItem {
+    long id;
+    string name;
+}
+
+/++
+pods ranges and `get!T` (#220): calling `empty` again doesn't skip a row; a copy of
+a range (as `foreach` makes) and the range itself close the same result without an
+error; `get!T` throws for a missing row and closes its result. Also closes a result
+twice directly, which does nothing.
+
+Params:
+    conn = the connection; the caller creates table `pods_item` (`id` integer, `name`
+        string) with the rows (1, 'a'), (2, 'b'), (3, 'c').
++/
+void checkPodsRanges(Connection conn) {
+    import std.exception : assertThrown, collectException;
+    import ddbc.core : ResultSet, SQLException;
+    import ddbc.pods : get, select;
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    {
+        auto items = stmt.select!PodsItem.orderBy("id");
+        assertFalse(items.empty);
+        assertFalse(items.empty); // asking again doesn't move on
+        assertEquals(1L, items.front.id);
+        long[] ids;
+        foreach (item; items) // a copy of the range, which closes the result when it ends
+            ids ~= item.id;
+        assertEquals([1L, 2, 3], ids);
+    } // the range closes the same result again
+    {
+        long id;
+        string name;
+        auto rows = stmt.select!()("SELECT id, name FROM pods_item ORDER BY id", id, name);
+        assertFalse(rows.empty);
+        assertFalse(rows.empty);
+        long[] ids;
+        foreach (row; rows)
+            ids ~= id;
+        assertEquals([1L, 2, 3], ids);
+    }
+    {
+        // the original after a copy has iterated: at the end, not row 1 again
+        auto items = stmt.select!PodsItem.orderBy("id");
+        foreach (item; items) {
+        }
+        assertTrue(items.empty);
+    }
+    {
+        // a copy made before the first empty() shares the position; front reads the first row by itself
+        auto items = stmt.select!PodsItem.orderBy("id");
+        auto copy = items;
+        assertEquals(1L, items.front.id);
+        assertEquals(1L, copy.front.id);
+        copy.popFront();
+        assertEquals(2L, items.front.id);
+        // popFront without empty() in between uses up one row each time
+        items.popFront();
+        items.popFront();
+        assertTrue(items.empty && copy.empty);
+    }
+    assertEquals("b", stmt.get!PodsItem(2).name);
+    auto missing = collectException!SQLException(stmt.get!PodsItem(42));
+    assertTrue(missing !is null && missing.getSQLState() == "02000");
+    assertEquals(3L, stmt.get!PodsItem("name = 'c'").id);
+    assertThrown!SQLException(stmt.get!PodsItem("name = 'z'"));
+    // get!T closed its result: another statement on the same connection runs without closing anything
+    {
+        Statement other = conn.createStatement();
+        scope(exit) other.close();
+        ResultSet probe = other.executeQuery("SELECT COUNT(*) FROM pods_item");
+        scope(exit) probe.close();
+        assertTrue(probe.next());
+        assertEquals(3L, probe.getLong(1));
+    }
+    // closing a result twice does nothing, and the statement is still usable
+    ResultSet rs = stmt.executeQuery("SELECT id FROM pods_item ORDER BY id");
+    assertTrue(rs.next());
+    rs.close();
+    rs.close();
+    rs = stmt.executeQuery("SELECT id FROM pods_item ORDER BY id");
+    scope(exit) rs.close();
+    assertTrue(rs.next());
+    assertEquals(1L, rs.getLong(1));
+}
+
 /++
 Round trip of exact decimals through `setDecimal`/`setVariant` and `getDecimal`,
 for the decimal tests of each database. The table must have the columns

@@ -1458,8 +1458,10 @@ version(USE_PGSQL) {
     		return metadata;
     	}
 
+    	/// Closing twice does nothing, as in JDBC (pods' ranges and their copies close the same result, #220).
     	override void close() {
-    		checkClosed();
+    		if (closed)
+    			return;
     		lock();
     		scope(exit) unlock();
     		stmt.closeResultSet();

@@ -38,6 +38,21 @@ version(PostgresTests) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/220
+        public void testPodsRanges() {
+            import ddbc.test.common : checkPodsRanges;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("CREATE TABLE pods_item (id BIGINT PRIMARY KEY, name VARCHAR(10))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+            checkPodsRanges(conn);
+        }
+
         /// Drivers can be looked up and created from several threads at once (the driver registry is locked, #269).
         /// The URL picks the driver this build has: the libpq one when it is compiled in. (libpq's first load isn't
         /// covered: the fixture's connection has loaded it before the test runs.)
