@@ -548,7 +548,17 @@ version (USE_MSSQL)
          */
         this(string url, string[string] params)
         {
-            string[string] all = mergeUrlParams(url, params);
+            // the keys that name one option (optionsFromUrl), canonical before merging (#215)
+            static string[string] aliases()
+            {
+                return ["user": "user", "username": "user", "uid": "user", "password": "password", "pwd": "password",
+                    "database": "database", "encrypt": "encrypt",
+                    "trust_server_certificate": "trust_server_certificate",
+                    "trustservercertificate": "trust_server_certificate",
+                    "trusted_connection": "trusted_connection", "integrated_security": "trusted_connection"];
+            }
+
+            string[string] all = mergeUrlParams(url, params, false, aliases());
             auto options = optionsFromUrl(url, all);
             try
             {

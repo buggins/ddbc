@@ -34,6 +34,11 @@ version(USE_ODBC) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         /// Statement.cancel() and the query timeout (#247).
         @Test
         public void testCancelAndTimeout() {

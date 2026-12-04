@@ -38,6 +38,11 @@ version(PostgresTests) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         /// Drivers can be looked up and created from several threads at once (the driver registry is locked, #269).
         /// The URL picks the driver this build has: the libpq one when it is compiled in. (libpq's first load isn't
         /// covered: the fixture's connection has loaded it before the test runs.)

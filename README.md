@@ -275,6 +275,13 @@ Connection strings should start with `ddbc:` followed by the driver type, eg: `d
 
 The overall format is typically `[ddbc:]<DRIVER:>//[ HOSTNAME [ ,PORT ]] [ ? <PARAMS> }]` except for SQLite
 
+`PARAMS`, after the first `?`, is a comma-separated list of `key=value` items. A value runs to the next comma: it
+may contain `=` and `?`, but not a comma, so pass such values (e.g. passwords) as connection properties. An item
+without `=` is an error; before ddbc 0.17 it was silently ignored.
+The native drivers (ClickHouse, SQL Server, Oracle, PostgreSQL) merge the connection properties and the URL's
+parameters, and the URL wins, also when the two name an option differently (`uid` against `user`, `pwd`
+against `password`); Oracle's keys ignore case (#215).
+
 ### SQLite
 
 SQLite can be configured for file based persistence or in-memory storage.

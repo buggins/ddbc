@@ -30,6 +30,11 @@ version(USE_MYSQL) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         /// The pool ends a transaction started with START TRANSACTION while auto-commit is on (#245).
         @Test
         public void testPoolEndsSqlTransaction() {

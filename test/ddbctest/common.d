@@ -16,6 +16,16 @@ class DdbcTestFixture {
     private immutable string setupSql;
     private immutable string teardownSql;
 
+    /// A URL item without `=` is refused (#215): the fixture's URL with such an item appended.
+    protected void checkBareUrlItem() {
+        import std.exception : assertThrown;
+        import std.string : indexOf;
+        import ddbc.core : SQLException;
+
+        string url = connectionString ~ (connectionString.indexOf('?') >= 0 ? ",bare" : "?bare");
+        assertThrown!SQLException(createConnection(url));
+    }
+
     public this(string connectionString = null, string setupSql = null, string teardownSql = null) {
         this.connectionString = connectionString;
         this.setupSql = setupSql;

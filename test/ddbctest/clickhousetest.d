@@ -69,6 +69,11 @@ version(USE_CLICKHOUSE) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         /// Errors carry the exception code, and a class generic code can act on (#246): `max_execution_time` running
         /// out is an `SQLTimeoutException`.
         @Test
