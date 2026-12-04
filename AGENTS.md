@@ -8,7 +8,7 @@ Guidance for AI coding agents working on **ddbc**, a JDBC-like database abstract
 - **Repo:** `git@github.com:buggins/ddbc.git`, default branch **`master`**. The author is Vadim Lopatin (GitHub `buggins`). ddbc is the base of **hibernated** (the ORM, `../hibernated`).
 - **License:** BSL-1.0 (Boost).
 - **Registry:** https://code.dlang.org/packages/ddbc. The registry picks up a `vX.Y.Z` tag automatically; it was stuck for weeks in November 2026, so check that a new release appears.
-- **Status:** 0.16.0 released on 2026-11-27: SQLSTATE, error codes and JDBC exception classes in every driver (#246), `Statement.cancel()` and query timeouts (#247). 0.16.1 prepared on 2026-11-28: `Error`s from client libraries are no longer turned into `SQLException`s, and drivers register once per process (#269).
+- **Status:** 0.16.0 released on 2026-11-27: SQLSTATE, error codes and JDBC exception classes in every driver (#246), `Statement.cancel()` and query timeouts (#247). 0.16.1 released on 2026-11-28: `Error`s from client libraries are no longer turned into `SQLException`s, and drivers register once per process (#269). 0.16.2 prepared on 2026-12-04: oracle-native 0.7.0 with opt-in out-of-band breaks (`oob=true`), dbwire 0.9.11, and the corrected Oracle cancel notes (#277).
 - **Releases** (a release PR with "Closes #N", then the tag):
   - update the dependency snippets in `README.md` and in the module comment of `source/ddbc/package.d`, and the supported versions in `SECURITY.md`;
   - a release whose interfaces gain methods is a minor release (pre-1.0: 0.15 → 0.16), and its notes say so;

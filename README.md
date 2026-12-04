@@ -22,7 +22,7 @@ ddbc's drivers are compiled in by dub configurations. An application picks one w
 `dub.json`:
 
 ```json
-"dependencies": { "ddbc": "~>0.16.1" },
+"dependencies": { "ddbc": "~>0.16.2" },
 "subConfigurations": { "ddbc": "PGNATIVE" }
 ```
 

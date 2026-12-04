@@ -17,8 +17,9 @@
  * port defaults to 1521; the path is the service name (`sid=...` connects by SID instead).
  * Parameters are the options of oracle-native connection strings (`secure`, `tls_ca_file`,
  * `time_zone`, `fetch_size`, `statement_cache_size`, `lob_locators`, `connect_timeout`,
- * `io_mode`, `oob` for out-of-band breaks (see `cancel()`), ...), plus `username`, `uid` and `pwd`; the ODBC parameters `driver` and `dsn` are
- * ignored. `auto_commit` sets the initial auto-commit mode (on by default).
+ * `io_mode`, `oob` for out-of-band breaks (see `cancel()`), ...), plus `username`, `uid` and
+ * `pwd`; the ODBC parameters `driver` and `dsn` are ignored. `auto_commit` sets the initial
+ * auto-commit mode (on by default).
  *
  * Oracle specifics:
  * $(UL
