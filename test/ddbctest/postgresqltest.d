@@ -194,6 +194,37 @@ version(PostgresTests) {
             }
         }
 
+        /// A `?` after a literal that ends in a backslash is a parameter: in a standard literal a backslash is an
+        /// ordinary character, in an escape string `E'...'` it escapes the next one (#234).
+        @Test
+        public void testPlaceholdersAfterBackslashLiterals() {
+            PreparedStatement ps = conn.prepareStatement(`SELECT 'C:\' || ?, E'C:\\' || ?, 'it''s ?' || ?`);
+            scope(exit) ps.close();
+            ps.setString(1, "a");
+            ps.setString(2, "b");
+            ps.setString(3, "c");
+            ddbc.core.ResultSet rs = ps.executeQuery();
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            assertEquals(`C:\a`, rs.getString(1));
+            assertEquals(`C:\b`, rs.getString(2));
+            assertEquals("it's ?c", rs.getString(3));
+            version (USE_PGSQL) {
+                // standard_conforming_strings off: a backslash escapes in every literal (libpq driver only)
+                Statement stmt = conn.createStatement();
+                scope(exit) stmt.close();
+                stmt.executeUpdate("SET standard_conforming_strings = off");
+                scope(exit) stmt.executeUpdate("SET standard_conforming_strings = on");
+                PreparedStatement off = conn.prepareStatement(`SELECT 'it\'s ?' || ?`);
+                scope(exit) off.close();
+                off.setString(1, "d");
+                ddbc.core.ResultSet rs2 = off.executeQuery();
+                scope(exit) rs2.close();
+                assertTrue(rs2.next());
+                assertEquals("it's ?d", rs2.getString(1));
+            }
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/226
         public void testNullTimestamp() {
             Statement stmt = conn.createStatement();
