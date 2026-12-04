@@ -250,8 +250,9 @@ version(USE_PGSQL) {
         return ubytesToBytea(cast(ubyte[])bytes);
     }
 
+    // null (bound as NULL) for a null array; an empty bytea for an empty one (#239)
     string ubytesToBytea(ubyte[] bytes) {
-        if (bytes is null || !bytes.length)
+        if (bytes is null)
             return null;
         char[] res;
         res.assumeSafeAppend;
@@ -277,11 +278,12 @@ version(USE_PGSQL) {
             return ch - 'a' + 10;
         return defValue;
     }
+    // never a null array: an empty bytea must not look like a NULL to setUbytes (#239)
     ubyte[] byteaToUbytes(string s) {
         if (s is null || !s.length)
-            return null;
+            return emptyNotNull!ubyte(null);
         ubyte[] res;
-        if (s.length > 2 && s[0] == '\\' && s[1] == 'x') {
+        if (s.length >= 2 && s[0] == '\\' && s[1] == 'x') { // \\x alone: an empty bytea (#239)
             // hex string format
             for (int i = 2; i + 1 < s.length; i += 2) {
                 int d1 = fromHexDigit(s[i], 0);
@@ -318,7 +320,7 @@ version(USE_PGSQL) {
                 }
             }
         }
-        return res;
+        return emptyNotNull(res);
     }
 
     class PGSQLConnection : ddbc.core.Connection, ConnectionResetter {
@@ -864,7 +866,7 @@ version(USE_PGSQL) {
                         //writeln("[" ~ to!string(row) ~ "][" ~ to!string(col) ~ "] type = " ~ to!string(t) ~ " len = " ~ to!string(len));
                         if (fmts[col] == 0) {
                             // text
-                            string s = copyCString(value, len);
+                            string s = emptyNotNull(copyCString(value, len)); // "" is not NULL (#239)
                             //writeln("text: " ~ s);
                             switch(t) {
                                 case INT4OID:
@@ -1411,9 +1413,14 @@ version(USE_PGSQL) {
     		enforce!SQLException(columnIndex >= 1 && columnIndex <= columnCount, "Column index out of bounds: " ~ to!string(columnIndex));
     		enforce!SQLException(currentRowIndex >= 0 && currentRowIndex < rowCount, "No current row in result set");
     		Variant res = data[currentRowIndex][columnIndex - 1];
-            lastIsNull = (res == null);
+            lastIsNull = storedNull(res);
     		return res;
     	}
+
+        // a NULL is stored as Variant(null); an empty string or bytea equals null too, so compare the type (#239)
+        static bool storedNull(ref Variant v) {
+            return !v.hasValue || v.type == typeid(typeof(null));
+        }
 
     	void checkClosed() {
     		if (closed)
@@ -1668,6 +1675,8 @@ version(USE_PGSQL) {
     		Variant v = getValue(columnIndex);
     		if (lastIsNull)
     			return null;
+    		if (auto u = v.peek!(ubyte[])) // a bytea (#239)
+    			return cast(byte[]) *u;
     		if (v.convertsTo!(byte[])) {
     			return v.get!(byte[]);
     		}
@@ -1773,7 +1782,7 @@ version(USE_PGSQL) {
     		scope(exit) unlock();
     		enforce!SQLException(columnIndex >= 1 && columnIndex <= columnCount, "Column index out of bounds: " ~ to!string(columnIndex));
     		enforce!SQLException(currentRowIndex >= 0 && currentRowIndex < rowCount, "No current row in result set");
-    		return data[currentRowIndex][columnIndex - 1] == null;
+    		return storedNull(data[currentRowIndex][columnIndex - 1]);
     	}
 
     	//Retrieves the Statement object that produced this ResultSet object.

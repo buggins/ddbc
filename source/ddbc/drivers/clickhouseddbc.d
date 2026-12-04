@@ -63,7 +63,7 @@ version (USE_CLICKHOUSE)
 
     import CH = clickhoused;
     import clickhoused.io.backend : PoolSync, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement,
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull,
         newStatementSerial, QueryTimeoutProperty;
 
     /// The type without `Nullable(...)` and `LowCardinality(...)` wrappers, in any order.
@@ -964,9 +964,13 @@ version (USE_CLICKHOUSE)
             setParam(parameterIndex, "Int8", to!string(x));
         }
 
+        /// A `null` array is bound as NULL, an empty one as an empty string (#239).
         override void setBytes(int parameterIndex, byte[] x)
         {
-            setParam(parameterIndex, "String", escapeParameterText(cast(const(char)[]) x));
+            if (x is null)
+                setNull(parameterIndex, SqlType.VARBINARY);
+            else
+                setParam(parameterIndex, "String", escapeParameterText(cast(const(char)[]) x));
         }
 
         override void setUlong(int parameterIndex, ulong x)
@@ -989,9 +993,13 @@ version (USE_CLICKHOUSE)
             setParam(parameterIndex, "UInt8", to!string(x));
         }
 
+        /// A `null` array is bound as NULL, an empty one as an empty string (#239).
         override void setUbytes(int parameterIndex, ubyte[] x)
         {
-            setParam(parameterIndex, "String", escapeParameterText(cast(const(char)[]) x));
+            if (x is null)
+                setNull(parameterIndex, SqlType.VARBINARY);
+            else
+                setParam(parameterIndex, "String", escapeParameterText(cast(const(char)[]) x));
         }
 
         /// Sent as `Decimal(P, S)` with the smallest precision that holds the value
@@ -1559,7 +1567,7 @@ version (USE_CLICKHOUSE)
         override ubyte[] getUbytes(int columnIndex)
         {
             auto c = column(columnIndex);
-            return lastIsNull ? null : translate(c.getBytes(rowInBlock)).dup;
+            return lastIsNull ? null : emptyNotNull(translate(c.getBytes(rowInBlock)).dup); // "" is not NULL (#239)
         }
 
         override string getString(int columnIndex)
