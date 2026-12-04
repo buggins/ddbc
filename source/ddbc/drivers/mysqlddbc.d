@@ -42,7 +42,7 @@ import std.variant;
 import core.sync.mutex;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : QueryTimeoutProperty;
+import ddbc.drivers.utils : QueryTimeoutProperty, unqualified;
 
 version(USE_MYSQL) {
     pragma(msg, "DDBC will use MySQL driver");
@@ -1098,6 +1098,7 @@ public:
         }
 	}
 	override void setVariant(int parameterIndex, Variant x) {
+	    x = unqualified(x); // a const or immutable value (#238)
 	    if (auto d = x.peek!Decimal) {
 	        setDecimal(parameterIndex, *d);
 	        return;

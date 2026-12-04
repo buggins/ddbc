@@ -1355,6 +1355,7 @@ version(USE_PGSQL) {
         }
 
     	override void setVariant(int parameterIndex, Variant x) {
+    	    x = unqualified(x); // a const or immutable value (#238)
     	    if (auto d = x.peek!Decimal) {
     	        setDecimal(parameterIndex, *d);
     	        return;

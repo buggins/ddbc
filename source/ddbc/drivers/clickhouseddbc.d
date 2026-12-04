@@ -63,7 +63,7 @@ version (USE_CLICKHOUSE)
 
     import CH = clickhoused;
     import clickhoused.io.backend : PoolSync, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement,
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, unqualified,
         newStatementSerial, QueryTimeoutProperty;
 
     /// The type without `Nullable(...)` and `LowCardinality(...)` wrappers, in any order.
@@ -1070,6 +1070,7 @@ version (USE_CLICKHOUSE)
 
         override void setVariant(int parameterIndex, Variant x)
         {
+            x = unqualified(x); // a const or immutable value (#238)
             if (!x.hasValue)
                 setNull(parameterIndex);
             else if (auto v = x.peek!bool)

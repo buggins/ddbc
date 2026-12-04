@@ -38,6 +38,18 @@ version(PostgresTests) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/238
+        public void testQualifiedVariants() {
+            import ddbc.test.common : checkQualifiedVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            stmt.executeUpdate("CREATE TABLE ddbc_qualified (id INT, n BIGINT, d DATE, dt TIMESTAMP, s VARCHAR(20), b BYTEA)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            checkQualifiedVariants(conn, "ddbc_qualified");
+        }
+
         /// Drivers can be looked up and created from several threads at once (the driver registry is locked, #269).
         /// The URL picks the driver this build has: the libpq one when it is compiled in. (libpq's first load isn't
         /// covered: the fixture's connection has loaded it before the test runs.)

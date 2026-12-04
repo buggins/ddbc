@@ -28,6 +28,7 @@ private import std.format : formattedRead;
 private import std.algorithm : canFind;
 private import ddbc.core : makeSQLException, SQLErrorKind, SQLException;
 private import dbwire.exception : DbException;
+private import std.variant : Variant;
 
 /**
  * The query timeout of a driver's statement (#247): `setQueryTimeout` and `getQueryTimeout` for a class with a
@@ -96,6 +97,90 @@ unittest {
     assert(c.isCurrent(a) && !c.isCurrent(b));
     auto e = cancelledError();
     assert(e.getSQLState() == "57014" && typeid(e) == typeid(SQLException));
+}
+
+/++
+`v` with a `const` or `immutable` value replaced by a mutable copy, so that a
+driver's `setVariant` recognizes it with `peek!T`, `convertsTo!T` or
+`type == typeid(T)` (#238): `std.variant` doesn't, e.g.
+`Variant(cast(immutable) Date(2019, 9, 15)).convertsTo!Date` is false.
+Every driver's `setVariant` calls it first.
+
+Converted: `bool`, the integer, floating point and character types, `string`,
+`Date`, `DateTime`, `TimeOfDay`, `SysTime`, `Duration`, `UUID` and `Decimal`;
+arrays of `const` or `immutable` bytes and floating point numbers (a
+`Variant` keeps an `immutable(ubyte[])` as `immutable(ubyte)[]`), copied with
+`dup`; character arrays, as `string`, `wstring` or `dstring`.
+
+Returned as they are: `shared` values, enums (`std.variant` can't hand out the
+value of an enum known only at run time), and the connectors' own types
+(`Interval`, `MonthInterval`, ...): pass those unqualified.
++/
+Variant unqualified(Variant v) {
+    import std.datetime : Date, DateTime, Duration, SysTime, TimeOfDay;
+    import std.meta : AliasSeq;
+    import std.uuid : UUID;
+    import dbwire.types.decimal : Decimal;
+
+    static foreach (E; AliasSeq!(byte, ubyte, float, double)) {
+        if (v.type == typeid(const(E)[]) || v.type == typeid(immutable(E)[]))
+            return Variant(v.get!(const(E)[]).dup);
+    }
+    static foreach (C; AliasSeq!(char, wchar, dchar)) {
+        if (v.type == typeid(C[]) || v.type == typeid(const(C)[]))
+            return Variant(v.get!(const(C)[]).idup);
+    }
+    auto qualified = cast(TypeInfo_Const) v.type; // const, immutable (and shared, refused below)
+    if (qualified is null || cast(TypeInfo_Shared) v.type !is null)
+        return v;
+    auto base = qualified.base;
+    static foreach (T; AliasSeq!(bool, byte, ubyte, short, ushort, int, uint, long, ulong, float, double, real,
+            char, wchar, dchar, string, Date, DateTime, TimeOfDay, SysTime, Duration, UUID, Decimal)) {
+        if (base == typeid(T)) {
+            T copy = v.get!(const T);
+            return Variant(copy);
+        }
+    }
+    return v;
+}
+
+///
+unittest {
+    import std.datetime : DateTime, Duration, SysTime, UTC, dur;
+    import std.uuid : UUID;
+    import std.variant : Variant;
+
+    auto d = unqualified(Variant(cast(immutable) Date(2019, 9, 15)));
+    assert(d.convertsTo!Date && d.get!Date == Date(2019, 9, 15));
+    auto n = unqualified(Variant(cast(const) 5L));
+    assert(n.peek!long !is null && *n.peek!long == 5);
+    immutable st = SysTime(DateTime(2019, 9, 15, 1, 2, 3), UTC());
+    assert(unqualified(Variant(st)).get!SysTime == st);
+    const dt = DateTime(2019, 9, 15, 1, 2, 3);
+    assert(unqualified(Variant(dt)).type == typeid(DateTime));
+    const uuid = UUID("8ab3060e-2cba-4f23-b74c-b52db3bdfb46");
+    assert(unqualified(Variant(uuid)).type == typeid(UUID));
+    const span = dur!"seconds"(5);
+    assert(unqualified(Variant(span)).type == typeid(Duration));
+    // arrays: the element type carries the qualifier
+    immutable(ubyte[]) bytes = [1, 2];
+    auto b = unqualified(Variant(bytes));
+    assert(b.peek!(ubyte[]) !is null && *b.peek!(ubyte[]) == [1, 2]);
+    const(byte)[] cb = [3];
+    assert(unqualified(Variant(cb)).type == typeid(byte[]));
+    const(double)[] vector = [1.5];
+    assert(unqualified(Variant(vector)).type == typeid(double[]));
+    const(char)[] chars = "xy";
+    assert(unqualified(Variant(chars)).get!string == "xy");
+    const(wchar)[] wide = "w"w;
+    assert(unqualified(Variant(wide)).type == typeid(wstring));
+    // unqualified values, enums and shared values are returned as they are
+    assert(unqualified(Variant(7)).get!int == 7);
+    assert(!unqualified(Variant()).hasValue);
+    enum E { a }
+    assert(unqualified(Variant(cast(const) E.a)).type == typeid(const(E)));
+    shared int sh = 3;
+    assert(unqualified(Variant(sh)).type == typeid(shared int));
 }
 
 string copyCString(T)(const T* c, int actualLength = -1) if (is(T == char) || is (T == ubyte)) {
