@@ -44,6 +44,13 @@ version(USE_ODBC) {
             stmt.executeUpdate("CREATE TABLE ddbc_bytes (id INT PRIMARY KEY, b VARBINARY(MAX))");
             scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
             checkBytesNullAndEmpty(conn, "ddbc_bytes");
+            // an empty string is a non-null empty string, as in the other drivers
+            ddbc.core.ResultSet rs = stmt.executeQuery("SELECT '', N''");
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            const narrow = rs.getString(1), wide = rs.getString(2);
+            assertTrue(narrow !is null && narrow.length == 0 && wide !is null && wide.length == 0);
+            assertFalse(rs.wasNull());
         }
 
         /// Statement.cancel() and the query timeout (#247).

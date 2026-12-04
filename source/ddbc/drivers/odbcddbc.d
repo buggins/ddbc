@@ -42,7 +42,7 @@ import core.sync.mutex;
 import std.traits;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : QueryTimeoutProperty;
+import ddbc.drivers.utils : emptyNotNull, QueryTimeoutProperty;
 
 version (USE_ODBC)
 {
@@ -1472,12 +1472,14 @@ version (USE_ODBC)
                     buf = new E[rest + terminator];
                 }
 
+                // an empty value is a non-null empty array or string, so that binding it again doesn't store a
+                // NULL (#239): `data` stays null when the driver gives no bytes (unixODBC 2.3.14)
                 static if (is(T == char[]))
-                    return Variant(data.idup);
+                    return Variant(emptyNotNull(data.idup));
                 else static if (is(T == wchar[]))
-                    return Variant(to!string(data)); // NCHAR/NVARCHAR as UTF-8 string
+                    return Variant(emptyNotNull(to!string(data))); // NCHAR/NVARCHAR as UTF-8 string
                 else
-                    return Variant(data);
+                    return Variant(emptyNotNull(data));
             }
 
             // DATETIMEOFFSET: a SysTime in a time zone with the value's offset
