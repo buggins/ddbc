@@ -264,7 +264,7 @@ thread; MSSQL and ORACLE ignore one from another thread.
 | PGSQL | `PQcancel` | the server's `statement_timeout`, set before a statement when it changes (one more round trip; a `ROLLBACK TO SAVEPOINT` undoes it unnoticed); it stays on the session until then, so `commit()` and metadata queries run under the last statement's timeout; a statement that names `statement_timeout` takes it over, and the pool resets it |
 | MySQL | not supported: `SQLFeatureNotSupportedException` | the session's `max_statement_time` (MariaDB, every statement) or `max_execution_time` (MySQL, read-only SELECTs only), set when it changes and kept on the session until then (on MariaDB `commit()` runs under it too; a statement that names the variable takes it over, and the pool resets it); mysql-native drops the session after the timeout's error, so an open transaction is lost |
 | MSSQL | an attention request | mssql-native's `commandTimeout`: the time a request waits for the server, rows included |
-| ORACLE | a break (the server can't interrupt `DBMS_SESSION.SLEEP`, nor a row-lock wait on 21c and later) | oracle-native's `callTimeout`, for the execution and for each fetch |
+| ORACLE | a break, which the server notices when it polls for one (about 2 s in a row-lock wait, 5 s in `DBMS_SESSION.SLEEP`; much less often with a high `BREAK_POLL_SKIP` in its `sqlnet.ora`); with `oob=true` in the URL, out-of-band: within milliseconds, where the server and the network allow (see below) | oracle-native's `callTimeout`, for the execution and for each fetch |
 | ClickHouse | a Cancel packet (an INSERT with data can't be cancelled: nothing happens; a cancelled `executeUpdate` returns normally, since the server ends it like a finished one and whether it took effect is unknown) | the server's `max_execution_time` for the whole query |
 | SQLite | `sqlite3_interrupt` (it stops every statement running on the connection, and an interrupted write rolls the transaction back; between two fetches nothing runs, so a cancel then does nothing) | a progress handler that interrupts the statement at the deadline |
 | ODBC | `SQLCancel` | the statement's `SQL_ATTR_QUERY_TIMEOUT`, as the ODBC driver applies it |
@@ -454,6 +454,14 @@ library, loaded at run time) or `wallet_location` for a wallet, `server=pooled` 
 Pooling (DRCP; `pool_connection_class`, `pool_purity`), `proxy_client` for proxy authentication, `fetch_size`,
 `statement_cache_size`, `time_zone`, `connect_timeout`, ...; `auto_commit=false` starts with auto-commit off. With
 this configuration `oracle://` URLs use the native driver; without it, ODBC.
+
+`oob=true` turns on out-of-band breaks (oracle-native 0.7): `Statement.cancel()` and the query timeout then stop
+even a row-lock wait or `DBMS_SESSION.SLEEP` within milliseconds, where the server accepts them (not with
+`DISABLE_OOB=ON` in its `sqlnet.ora`) and the connection can send TCP urgent data (not over TLS, not on Windows).
+They are off by default: a network that drops urgent data, such as Docker's proxy for published ports, makes
+connecting fail after `connect_timeout` (with `connect_timeout=0`, it hangs). The `gvenzl` container images that the
+tests use set `DISABLE_OOB=ON` and `BREAK_POLL_SKIP=1000` in `sqlnet.ora` for 21c and later: there `oob=true` has no
+effect, and an in-band cancel of a waiting call takes far longer than the few seconds above.
 
 All common column types are read exactly: `NUMBER` with `getDecimal` (keeping the column's scale),
 `BINARY_FLOAT`/`BINARY_DOUBLE`, `VARCHAR2`/`NVARCHAR2`/`CHAR`, `RAW`, `DATE` and `TIMESTAMP` (as UTC through

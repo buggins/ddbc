@@ -17,7 +17,7 @@
  * port defaults to 1521; the path is the service name (`sid=...` connects by SID instead).
  * Parameters are the options of oracle-native connection strings (`secure`, `tls_ca_file`,
  * `time_zone`, `fetch_size`, `statement_cache_size`, `lob_locators`, `connect_timeout`,
- * `io_mode`, ...), plus `username`, `uid` and `pwd`; the ODBC parameters `driver` and `dsn` are
+ * `io_mode`, `oob` for out-of-band breaks (see `cancel()`), ...), plus `username`, `uid` and `pwd`; the ODBC parameters `driver` and `dsn` are
  * ignored. `auto_commit` sets the initial auto-commit mode (on by default).
  *
  * Oracle specifics:
@@ -229,6 +229,9 @@ version (USE_ORACLE)
         import dbwire.io.backend : IoMode;
         assert(optionsFromUrl("oracle://h/S", ["io_mode": "vibe"], autoCommit).ioMode == IoMode.vibe);
         assert(optionsFromUrl("oracle://h/S", ["io": "auto"], autoCommit).ioMode == IoMode.auto_);
+        // out-of-band breaks: opt-in (oracle-native 0.7)
+        assert(!optionsFromUrl("oracle://h/S", null, autoCommit).oob);
+        assert(optionsFromUrl("oracle://h/S", ["oob": "true"], autoCommit).oob);
         bool failed;
         try
             optionsFromUrl("oracle://db", ["no_such_option": "1"], autoCommit);
@@ -760,7 +763,9 @@ version (USE_ORACLE)
         mixin QueryTimeoutProperty;
 
         /// Cancels the call this statement runs, or the fetch its result set waits for (a break; #247). The server
-        /// can't interrupt some waits: `DBMS_SESSION.SLEEP`, and a row-lock wait on 21c and later (see oracle-native).
+        /// notices it when it polls for one, every few seconds in a row-lock wait or `DBMS_SESSION.SLEEP`; with
+        /// `oob=true` in the URL, out-of-band breaks stop such waits at once, where the server and the connection
+        /// allow (see oracle-native).
         override void cancel()
         {
             auto ora = conn.ora;
