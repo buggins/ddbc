@@ -213,7 +213,13 @@ version(PostgresTests) {
                 // standard_conforming_strings off: a backslash escapes in every literal (libpq driver only)
                 Statement stmt = conn.createStatement();
                 scope(exit) stmt.close();
-                stmt.executeUpdate("SET standard_conforming_strings = off");
+                if (auto e = collectException!SQLException(stmt.executeUpdate("SET standard_conforming_strings = off"))) {
+                    // PostgreSQL 19 refuses the setting: 0A000 "non-standard string literals are not supported"
+                    if (e.getSQLState() != "0A000")
+                        throw e;
+                    writeln("  (standard_conforming_strings = off not tested: the server refuses it)");
+                    return;
+                }
                 scope(exit) stmt.executeUpdate("SET standard_conforming_strings = on");
                 PreparedStatement off = conn.prepareStatement(`SELECT 'it\'s ?' || ?`);
                 scope(exit) off.close();
