@@ -1129,13 +1129,15 @@ version(USE_SQLITE) {
         }
         override void setVariant(int parameterIndex, Variant x) {
             unqualify(x); // a const or immutable value (#238, #289)
+            if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
+                setNull(parameterIndex);
+                return;
+            }
             if (auto d = x.peek!Decimal) {
                 setDecimal(parameterIndex, *d);
                 return;
             }
-            if (x == null)
-                setNull(parameterIndex);
-            else if (x.convertsTo!long)
+            if (x.convertsTo!long)
                 setLong(parameterIndex, x.get!long);
             else if (x.convertsTo!ulong)
                 setLong(parameterIndex, x.get!ulong);
@@ -1452,7 +1454,10 @@ version(USE_SQLITE) {
             char[] res = new char[len];
             for (int i=0; i<len; i++)
                 res[i] = bytes[i];
-            return cast(string)res;
+            if (lastIsNull)
+                return null;
+            // empty text as a non-null string: setString binds a null one as NULL (#229, as for bytes in #239)
+            return cast(string) emptyNotNull(res);
         }
 
         /// NULL and empty text read as `SysTime.init` (#226).
@@ -1526,9 +1531,9 @@ version(USE_SQLITE) {
             int type = checkIndex(columnIndex);
             lock();
             scope(exit) unlock();
-            Variant v = null;
+            Variant v;
             if (lastIsNull)
-                return v;
+                return v; // a NULL is an empty Variant, in every driver (#229)
             switch (type) {
                 case SQLITE_INTEGER:
                     v = getLong(columnIndex);

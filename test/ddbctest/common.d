@@ -494,6 +494,78 @@ void checkSqlServerQueryBatchErrors(Connection conn) {
 }
 
 /++
+A NULL is an empty `Variant` in every driver: `getVariant` gives one (`hasValue` false, not `Variant(null)`), and
+`setVariant` binds both an empty `Variant` and `Variant(null)` as NULL, so a value read with `getVariant` can be
+bound again. An empty string is not NULL (#229).
+
+Params:
+    conn = the connection.
+    table = a table with an integer column `id`, a nullable integer column `n` and a nullable string column `s`,
+        created by the caller.
+    emptyStringIsNull = the database stores an empty string as NULL (Oracle).
++/
+void checkNullVariants(Connection conn, string table, bool emptyStringIsNull = false) {
+    import std.conv : to;
+    import std.variant : Variant;
+    import ddbc.core : PreparedStatement, ResultSet;
+
+    PreparedStatement insert = conn.prepareStatement("INSERT INTO " ~ table ~ " (id, n, s) VALUES (?, ?, ?)");
+    scope(exit) insert.close();
+    void add(int id, Variant n, Variant s) {
+        insert.setInt(1, id);
+        insert.setVariant(2, n);
+        insert.setVariant(3, s);
+        insert.executeUpdate();
+    }
+    add(1, Variant(), Variant());
+    add(2, Variant(null), Variant(null));
+    add(3, Variant(7L), Variant(""));
+    add(4, Variant(8L), Variant("x"));
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    void check(int first) {
+        ResultSet rs = stmt.executeQuery("SELECT id, n, s FROM " ~ table ~ " WHERE id >= " ~ to!string(first)
+                ~ " AND id < " ~ to!string(first + 4) ~ " ORDER BY id");
+        scope(exit) rs.close();
+        foreach (i; 0 .. 2) {
+            assertTrue(rs.next());
+            foreach (column; 2 .. 4) {
+                assertFalse(rs.getVariant(column).hasValue);
+                assertTrue(rs.wasNull());
+                assertTrue(rs.isNull(column));
+            }
+            assertTrue(rs.getString(3) is null); // a NULL, unlike an empty string
+        }
+        assertTrue(rs.next());
+        assertTrue(rs.getVariant(2).hasValue);
+        assertFalse(rs.wasNull());
+        assertEquals(7L, rs.getLong(2));
+        assertEquals(!emptyStringIsNull, rs.getVariant(3).hasValue);
+        assertEquals(emptyStringIsNull, rs.wasNull());
+        if (!emptyStringIsNull)
+            assertEquals("", rs.getString(3));
+        assertTrue(rs.next());
+        assertEquals("x", rs.getString(3));
+        assertFalse(rs.next());
+    }
+    check(1);
+
+    // the values getVariant gives, bound again
+    Variant[3][] rows;
+    {
+        ResultSet rs = stmt.executeQuery("SELECT id, n, s FROM " ~ table ~ " ORDER BY id");
+        scope(exit) rs.close();
+        while (rs.next())
+            rows ~= [rs.getVariant(1), rs.getVariant(2), rs.getVariant(3)];
+    }
+    assertEquals(4, cast(int) rows.length);
+    foreach (i, row; rows)
+        add(cast(int) i + 11, row[1], row[2]);
+    check(11);
+}
+
+/++
 `setBytes` and `setUbytes` bind a `null` array as NULL and an empty one as an
 empty value, which reads back as not NULL (#239).
 

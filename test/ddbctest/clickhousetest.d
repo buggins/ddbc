@@ -101,6 +101,18 @@ version(USE_CLICKHOUSE) {
             checkBareUrlItem();
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/229
+        public void testNullVariants() {
+            import ddbc.test.common : checkNullVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+            stmt.executeUpdate("CREATE TABLE ddbc_nulls (id Int32, n Nullable(Int64), s Nullable(String)) ENGINE = MergeTree ORDER BY id");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+            checkNullVariants(conn, "ddbc_nulls");
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

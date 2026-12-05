@@ -130,6 +130,16 @@ Before ddbc 0.17, ClickHouse and ODBC bound a `null` byte array as an empty valu
 and reported an empty string or `bytea` as NULL, and MySQL and ODBC couldn't read binary columns with `getUbytes`
 (#239).
 
+`getVariant` reads a NULL as an empty `Variant` (`hasValue` false) in every driver, and `setVariant` binds both an
+empty `Variant` and `Variant(null)` as NULL, so a value read with `getVariant` can be bound again; an empty string or
+array is a value. Don't test a Variant with `v == null`: with recent compilers that is also true for an empty string
+or array. On SQL Server (native and ODBC), the NULL of `setVariant` is a string NULL, which a `varbinary` column
+refuses: bind those with `setNull(index, SqlType.VARBINARY)`. Before
+ddbc 0.17, MySQL, PostgreSQL via libpq and SQLite read a NULL as `Variant(null)`, MySQL and SQLite bound an empty
+string or array as NULL, and every driver but PostgreSQL (native) refused an empty `Variant`, `Variant(null)`, or
+both (ODBC) in `setVariant` (#229). `getString` and `getVariant` give empty text as a non-null empty string, which
+binds as a value again (before, MySQL, SQLite and ClickHouse could give `null`, which binds as NULL).
+
 ### Exact decimals
 
 `getDecimal` and `setDecimal` read and write `DECIMAL`/`NUMERIC` values exactly, as a `Decimal`

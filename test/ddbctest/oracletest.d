@@ -90,6 +90,17 @@ version (USE_ORACLE) {
             }
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/229
+        public void testNullVariants() {
+            import ddbc.test.common : checkNullVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate(recreateTable("ddbc_nulls", "id NUMBER, n NUMBER(19), s VARCHAR2(20)"));
+            scope(exit) stmt.executeUpdate(dropTable("ddbc_nulls"));
+            checkNullVariants(conn, "ddbc_nulls", true); // an empty string is NULL in Oracle
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/224
         public void testPodsBindValues() {
             import ddbc.test.common : checkPodsBindValues;

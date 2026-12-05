@@ -61,8 +61,8 @@ version (USE_MSSQL)
     import mssql.params : rewritePlaceholders;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull, unqualify,
-        newStatementSerial, QueryTimeoutProperty;
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull,
+        isNullVariant, newStatementSerial, QueryTimeoutProperty, unqualify;
 
     /// Translates mssql-native errors into `SQLException`s.
     private T translate(T)(lazy T action, string context = null)
@@ -1252,6 +1252,10 @@ version (USE_MSSQL)
         override void setVariant(int parameterIndex, Variant x)
         {
             unqualify(x); // a const or immutable value (#238, #289)
+            if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
+                setNull(parameterIndex);
+                return;
+            }
             if (auto v = x.peek!SysTime)
                 setSysTime(parameterIndex, *v);
             else if (auto v = x.peek!(byte[]))

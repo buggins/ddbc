@@ -558,8 +558,8 @@ interface DataSetReader {
 	Date getDate(int columnIndex);
 	/// ditto
 	TimeOfDay getTime(int columnIndex);
-	/// A NULL reads as `Variant(null)` or as an empty `Variant` (`hasValue` false), depending on the driver;
-	/// `wasNull()` is true either way.
+	/// A NULL reads as an empty `Variant` (`hasValue` false), with `wasNull()` true, in every driver (since ddbc
+	/// 0.17; before, MySQL, PostgreSQL via libpq and SQLite gave `Variant(null)`, #229).
 	Variant getVariant(int columnIndex);
 	bool isNull(int columnIndex);
 	bool wasNull();
@@ -625,8 +625,8 @@ interface ResultSet : DataSetReader {
 	float getFloat(int columnIndex);
 	Decimal getDecimal(int columnIndex);
 	string getString(int columnIndex);
-    /// A NULL reads as `Variant(null)` or as an empty `Variant` (`hasValue` false), depending on the driver;
-    /// `wasNull()` is true either way.
+    /// A NULL reads as an empty `Variant` (`hasValue` false), with `wasNull()` true, in every driver (since ddbc
+    /// 0.17; before, MySQL, PostgreSQL via libpq and SQLite gave `Variant(null)`, #229).
     Variant getVariant(int columnIndex);
 	/// A NULL reads as `SysTime.init`, `DateTime.init`, `Date.init` or `TimeOfDay.init`, with `wasNull()` true
 	/// (before ddbc 0.15, `getSysTime` and `getDateTime` returned the current time in some drivers, #226). The
@@ -770,6 +770,8 @@ interface PreparedStatement : Statement, DataSetWriter {
 	void setDateTime(int parameterIndex, DateTime x);
 	void setDate(int parameterIndex, Date x);
 	void setTime(int parameterIndex, TimeOfDay x);
+	/// Binds the value in `x`. An empty `Variant` (as `getVariant` reads a NULL) and `Variant(null)` bind NULL, in
+	/// every driver (#229); an empty string or array doesn't.
 	void setVariant(int parameterIndex, Variant x);
 
 	void setNull(int parameterIndex);

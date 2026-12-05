@@ -42,7 +42,7 @@ import std.variant;
 import core.sync.mutex;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : emptyNotNull, QueryTimeoutProperty, unqualify;
+import ddbc.drivers.utils : emptyNotNull, isNullVariant, QueryTimeoutProperty, unqualify;
 
 version(USE_MYSQL) {
     pragma(msg, "DDBC will use MySQL driver");
@@ -1100,8 +1100,25 @@ public:
 	}
 	override void setVariant(int parameterIndex, Variant x) {
 	    unqualify(x); // a const or immutable value (#238, #289)
+	    if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
+	        setNull(parameterIndex);
+	        return;
+	    }
 	    if (auto d = x.peek!Decimal) {
 	        setDecimal(parameterIndex, *d);
+	        return;
+	    }
+	    // strings and byte arrays through their setters, which bind a null one as NULL, as in the other drivers
+	    if (auto v = x.peek!string) {
+	        setString(parameterIndex, *v);
+	        return;
+	    }
+	    if (auto v = x.peek!(ubyte[])) {
+	        setUbytes(parameterIndex, *v);
+	        return;
+	    }
+	    if (auto v = x.peek!(byte[])) {
+	        setBytes(parameterIndex, *v);
 	        return;
 	    }
         checkClosed();
@@ -1109,11 +1126,7 @@ public:
         scope(exit) unlock();
         checkIndex(parameterIndex);
         try {
-            if (x == null) {
-                setNull(parameterIndex);
-            } else {
-                this.statement.setArg(parameterIndex-1, x);
-            }
+            this.statement.setArg(parameterIndex-1, x);
         } catch (Exception e) {
             throw mysqlError(e, e.msg);
         }
@@ -1462,9 +1475,10 @@ public:
 		if (v.convertsTo!(ubyte[])) {
 			// assume blob encoding is utf-8
 			// TODO: check field encoding
-            return decodeTextBlob(v.get!(ubyte[]));
+            return emptyNotNull(decodeTextBlob(v.get!(ubyte[])));
 		}
-        return v.toString();
+        // empty text as a non-null string: setString binds a null one as NULL (#229)
+        return emptyNotNull(v.toString());
     }
 
     // todo: make this function work the same as the DateTime one
@@ -1526,9 +1540,15 @@ public:
         lock();
         scope(exit) unlock();
         Variant v = getValue(columnIndex);
-        if (lastIsNull) {
-            Variant vnull = null;
-            return vnull;
+        if (lastIsNull)
+            return Variant(); // a NULL is an empty Variant, in every driver (#229)
+        // an empty value as a non-null string or array, so that setVariant binds it as a value (#229)
+        if (auto text = v.peek!string) {
+            if (*text is null)
+                v = Variant(emptyNotNull(*text));
+        } else if (auto bytes = v.peek!(ubyte[])) {
+            if (*bytes is null)
+                v = Variant(emptyNotNull(*bytes));
         }
         return v;
     }
