@@ -1039,6 +1039,8 @@ version(USE_SQLITE) {
             paramIsSet[parameterIndex - 1] = true;
         }
         override void setUlong(int parameterIndex, ulong x) {
+            // SQLite has no unsigned 64-bit type: a value above long.max is stored as the negative number with the
+            // same bits, which getUlong reads back (README, #295)
             setLong(parameterIndex, cast(long)x);
         }
         override void setInt(int parameterIndex, int x) {
@@ -1140,7 +1142,7 @@ version(USE_SQLITE) {
             if (x.convertsTo!long)
                 setLong(parameterIndex, x.get!long);
             else if (x.convertsTo!ulong)
-                setLong(parameterIndex, x.get!ulong);
+                setUlong(parameterIndex, x.get!ulong); // above long.max: the same bits (#295)
             else if (x.convertsTo!double)
                 setDouble(parameterIndex, x.get!double);
             else if (x.convertsTo!(byte[]))
@@ -1405,7 +1407,7 @@ version(USE_SQLITE) {
             return v;
         }
         override ulong getUlong(int columnIndex) {
-            return cast(ulong)getLong(columnIndex);
+            return cast(ulong)getLong(columnIndex); // the bits setUlong stored (#295)
         }
         override double getDouble(int columnIndex) {
             checkClosed();
