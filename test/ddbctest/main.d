@@ -36,6 +36,18 @@ class SQLiteTest : DdbcTestFixture {
         checkBareUrlItem();
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/238
+    public void testQualifiedVariants() {
+        import ddbc.test.common : checkQualifiedVariants;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+        stmt.executeUpdate("CREATE TABLE ddbc_qualified (id INTEGER, n INTEGER, d DATE, dt DATETIME, s TEXT, b BLOB)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+        checkQualifiedVariants(conn, "ddbc_qualified");
+    }
+
     /// Statement.cancel() and the query timeout (#247).
     @Test
     public void testCancelAndTimeout() {

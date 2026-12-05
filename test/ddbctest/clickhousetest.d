@@ -74,6 +74,18 @@ version(USE_CLICKHOUSE) {
             checkBareUrlItem();
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/238
+        public void testQualifiedVariants() {
+            import ddbc.test.common : checkQualifiedVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            stmt.executeUpdate("CREATE TABLE ddbc_qualified (id Int32, n Int64, d Date, dt DateTime, s String, b String) ENGINE = MergeTree ORDER BY id");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            checkQualifiedVariants(conn, "ddbc_qualified");
+        }
+
         /// Errors carry the exception code, and a class generic code can act on (#246): `max_execution_time` running
         /// out is an `SQLTimeoutException`.
         @Test

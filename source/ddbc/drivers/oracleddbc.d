@@ -64,7 +64,7 @@ version (USE_ORACLE)
     import oracle.params : findPlaceholders, rewritePlaceholders;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, newStatementSerial,
+    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, newStatementSerial, unqualify,
         QueryTimeoutProperty;
 
     /// Translates oracle-native errors into `SQLException`s.
@@ -1095,6 +1095,7 @@ version (USE_ORACLE)
 
         override void setVariant(int parameterIndex, Variant x)
         {
+            unqualify(x); // a const or immutable value (#238, #289)
             if (auto v = x.peek!TimeOfDay)
                 setTime(parameterIndex, *v);
             else if (auto v = x.peek!(byte[]))
