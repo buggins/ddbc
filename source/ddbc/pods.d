@@ -1184,8 +1184,14 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
 
     if (GC.inFinalizer || cursor is null)
       return;
-    if (--cursor.copies == 0 && cursor.r)
-      cursor.r.close();
+    if (--cursor.copies == 0 && cursor.r) {
+      // closing before the end reads the rest of the batch and may throw its error (#213); a destructor
+      // doesn't throw (it may run while another exception unwinds), so the error is logged
+      try
+        cursor.r.close();
+      catch (Exception e)
+        warning("Closing the result of a range failed: " ~ e.msg);
+    }
   }
 }
 
@@ -1545,8 +1551,13 @@ struct select(Args...)  {//if (isSupportedSimpleTypeRefList!Args())
 
         if (GC.inFinalizer || cursor is null)
             return;
-        if (--cursor.copies == 0 && cursor.r)
-            cursor.r.close();
+        if (--cursor.copies == 0 && cursor.r) {
+            // as in the other range: logged, not thrown from a destructor (#213)
+            try
+                cursor.r.close();
+            catch (Exception e)
+                warning("Closing the result of a range failed: " ~ e.msg);
+        }
     }
 
 }

@@ -48,6 +48,13 @@ version(USE_ODBC) {
             checkSqlServerInsertId(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/213
+        public void testQueryBatchErrors() {
+            import ddbc.test.common : checkSqlServerQueryBatchErrors;
+
+            checkSqlServerQueryBatchErrors(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/220
         public void testPodsRanges() {
             import ddbc.test.common : checkPodsRanges;
