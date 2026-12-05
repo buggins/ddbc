@@ -34,6 +34,13 @@ version(USE_ODBC) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/208
+        public void testTemporalText() {
+            import ddbc.test.common : checkSqlServerTemporalText;
+
+            checkSqlServerTemporalText(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/220
         public void testPodsRanges() {
             import ddbc.test.common : checkPodsRanges;
