@@ -38,6 +38,18 @@ version(PostgresTests) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/238
+        public void testQualifiedVariants() {
+            import ddbc.test.common : checkQualifiedVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            stmt.executeUpdate("CREATE TABLE ddbc_qualified (id INT, n BIGINT, d DATE, dt TIMESTAMP, s VARCHAR(20), b BYTEA)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            checkQualifiedVariants(conn, "ddbc_qualified");
+        }
+
         /// Drivers can be looked up and created from several threads at once (the driver registry is locked, #269).
         /// The URL picks the driver this build has: the libpq one when it is compiled in. (libpq's first load isn't
         /// covered: the fixture's connection has loaded it before the test runs.)
@@ -244,6 +256,43 @@ version(PostgresTests) {
                 assertThrown!SQLException(odd.getSysTime(1));
                 assertEquals("infinity", odd.getString(1));
                 assertEquals(7, odd.getInt(2));
+            }
+        }
+
+        /// A `?` after a literal that ends in a backslash is a parameter: in a standard literal a backslash is an
+        /// ordinary character, in an escape string `E'...'` it escapes the next one (#234).
+        @Test
+        public void testPlaceholdersAfterBackslashLiterals() {
+            PreparedStatement ps = conn.prepareStatement(`SELECT 'C:\' || ?, E'C:\\' || ?, 'it''s ?' || ?`);
+            scope(exit) ps.close();
+            ps.setString(1, "a");
+            ps.setString(2, "b");
+            ps.setString(3, "c");
+            ddbc.core.ResultSet rs = ps.executeQuery();
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            assertEquals(`C:\a`, rs.getString(1));
+            assertEquals(`C:\b`, rs.getString(2));
+            assertEquals("it's ?c", rs.getString(3));
+            version (USE_PGSQL) {
+                // standard_conforming_strings off: a backslash escapes in every literal (libpq driver only)
+                Statement stmt = conn.createStatement();
+                scope(exit) stmt.close();
+                if (auto e = collectException!SQLException(stmt.executeUpdate("SET standard_conforming_strings = off"))) {
+                    // PostgreSQL 19 refuses the setting: 0A000 "non-standard string literals are not supported"
+                    if (e.getSQLState() != "0A000")
+                        throw e;
+                    writeln("  (standard_conforming_strings = off not tested: the server refuses it)");
+                    return;
+                }
+                scope(exit) stmt.executeUpdate("SET standard_conforming_strings = on");
+                PreparedStatement off = conn.prepareStatement(`SELECT 'it\'s ?' || ?`);
+                scope(exit) off.close();
+                off.setString(1, "d");
+                ddbc.core.ResultSet rs2 = off.executeQuery();
+                scope(exit) rs2.close();
+                assertTrue(rs2.next());
+                assertEquals("it's ?d", rs2.getString(1));
             }
         }
 
