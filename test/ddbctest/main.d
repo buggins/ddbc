@@ -116,6 +116,18 @@ class SQLiteTest : DdbcTestFixture {
         checkBytesNullAndEmpty(conn, "ddbc_bytes");
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/229
+    public void testNullVariants() {
+        import ddbc.test.common : checkNullVariants;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+        stmt.executeUpdate("CREATE TABLE ddbc_nulls (id INTEGER, n INTEGER, s TEXT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+        checkNullVariants(conn, "ddbc_nulls");
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/238
     public void testQualifiedVariants() {
         import ddbc.test.common : checkQualifiedVariants;

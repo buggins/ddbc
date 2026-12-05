@@ -64,8 +64,8 @@ version (USE_ORACLE)
     import oracle.params : findPlaceholders, rewritePlaceholders;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, newStatementSerial, unqualify,
-        QueryTimeoutProperty;
+    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, isNullVariant, newStatementSerial,
+        QueryTimeoutProperty, unqualify;
 
     /// Translates oracle-native errors into `SQLException`s.
     private T translate(T)(lazy T action, string context = null)
@@ -1096,6 +1096,10 @@ version (USE_ORACLE)
         override void setVariant(int parameterIndex, Variant x)
         {
             unqualify(x); // a const or immutable value (#238, #289)
+            if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
+                setNull(parameterIndex);
+                return;
+            }
             if (auto v = x.peek!TimeOfDay)
                 setTime(parameterIndex, *v);
             else if (auto v = x.peek!(byte[]))

@@ -1518,6 +1518,10 @@ version(USE_PGSQL) {
 
     	override void setVariant(int parameterIndex, Variant x) {
     	    unqualify(x); // a const or immutable value (#238, #289)
+    	    if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
+    	        setNull(parameterIndex);
+    	        return;
+    	    }
     	    if (auto d = x.peek!Decimal) {
     	        setDecimal(parameterIndex, *d);
     	        return;
@@ -1953,10 +1957,8 @@ version(USE_PGSQL) {
     		lock();
     		scope(exit) unlock();
     		Variant v = getValue(columnIndex);
-    		if (lastIsNull) {
-    			Variant vnull = null;
-    			return vnull;
-    		}
+    		if (lastIsNull)
+    			return Variant(); // a NULL is an empty Variant, in every driver (#229)
     		return v;
     	}
     	override bool wasNull() {

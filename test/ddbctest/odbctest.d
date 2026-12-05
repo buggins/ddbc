@@ -87,6 +87,18 @@ version(USE_ODBC) {
             assertFalse(rs.wasNull());
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/229
+        public void testNullVariants() {
+            import ddbc.test.common : checkNullVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+            stmt.executeUpdate("CREATE TABLE ddbc_nulls (id INT, n BIGINT, s NVARCHAR(20))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
+            checkNullVariants(conn, "ddbc_nulls");
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

@@ -63,8 +63,8 @@ version (USE_CLICKHOUSE)
 
     import CH = clickhoused;
     import clickhoused.io.backend : PoolSync, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull, unqualify,
-        newStatementSerial, QueryTimeoutProperty;
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull,
+        isNullVariant, newStatementSerial, QueryTimeoutProperty, unqualify;
 
     /// The type without `Nullable(...)` and `LowCardinality(...)` wrappers, in any order.
     private string baseClickHouseType(string typeName)
@@ -1086,9 +1086,11 @@ version (USE_CLICKHOUSE)
         override void setVariant(int parameterIndex, Variant x)
         {
             unqualify(x); // a const or immutable value (#238, #289)
-            if (!x.hasValue)
+            if (isNullVariant(x)) { // both forms of NULL: empty, as getVariant gives it, and Variant(null) (#229)
                 setNull(parameterIndex);
-            else if (auto v = x.peek!bool)
+                return;
+            }
+            if (auto v = x.peek!bool)
                 setBoolean(parameterIndex, *v);
             else if (auto v = x.peek!byte)
                 setByte(parameterIndex, *v);
@@ -1583,7 +1585,8 @@ version (USE_CLICKHOUSE)
         override string getString(int columnIndex)
         {
             auto c = column(columnIndex);
-            return lastIsNull ? null : translate(c.getString(rowInBlock));
+            // empty text as a non-null string: setString binds a null one as NULL (#229)
+            return lastIsNull ? null : emptyNotNull(translate(c.getString(rowInBlock)));
         }
 
         /// Exact for `Decimal(P, S)` columns (keeping their scale); integer, float
@@ -1653,7 +1656,12 @@ version (USE_CLICKHOUSE)
         override Variant getVariant(int columnIndex)
         {
             auto c = column(columnIndex);
-            return translate(c.getVariant(rowInBlock));
+            Variant v = translate(c.getVariant(rowInBlock));
+            // empty text as a non-null string, so that setVariant binds it as a value (#229)
+            if (auto text = v.peek!string)
+                if (*text is null)
+                    v = Variant(emptyNotNull(*text));
+            return v;
         }
 
         override bool wasNull()

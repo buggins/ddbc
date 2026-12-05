@@ -118,6 +118,23 @@ T[] emptyNotNull(T)(T[] a) {
 }
 
 /++
+Whether `v` stands for NULL in `setVariant`: an empty `Variant`, which every driver's `getVariant` gives for a
+NULL, or `Variant(null)` (#229). An empty string or array is not NULL; don't test `v == null`, which is true
+for them too with recent compilers (Phobos 2.10x; not with 2.097).
++/
+bool isNullVariant(const Variant v) {
+    return !v.hasValue || v.type == typeid(typeof(null));
+}
+
+///
+unittest {
+    Variant empty, nul = null, emptyString = "", emptyArray = cast(ubyte[]) [], zero = 0;
+    assert(isNullVariant(empty) && isNullVariant(nul));
+    assert(!isNullVariant(emptyString) && !isNullVariant(emptyArray) && !isNullVariant(zero));
+    assert(!isNullVariant(Variant(1.5)));
+}
+
+/++
 Replaces a `const` or `immutable` value in `v` by a mutable copy, so that a
 driver's `setVariant` recognizes it with `peek!T`, `convertsTo!T` or
 `type == typeid(T)` (#238): `std.variant` doesn't, e.g.
