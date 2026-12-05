@@ -1102,12 +1102,13 @@ version(USE_PGSQL) {
     /++
     Turns the `?` placeholders of `query` into `$1`, `$2`, ... and counts them in
     `count`. A `?` in a string literal, a quoted identifier, a comment or a
-    dollar-quoted string stays as it is (#234). In a standard literal `'...'` only
-    `''` escapes a quote and a backslash is an ordinary character
-    (`standard_conforming_strings`, on by default since PostgreSQL 9.1); in an
-    escape string `E'...'` a backslash escapes the next character. With
-    `standardStrings` false (the setting off), a backslash escapes the next
-    character in every literal.
+    dollar-quoted string stays as it is (#234), and `??` stands for a literal `?`
+    (the JSONB operators `?`, `?|` and `?&`), as in postgresql-native (#281). In
+    a standard literal `'...'` only `''` escapes a quote and a backslash is an
+    ordinary character (`standard_conforming_strings`, on by default since
+    PostgreSQL 9.1); in an escape string `E'...'` a backslash escapes the next
+    character. With `standardStrings` false (the setting off), a backslash
+    escapes the next character in every literal.
     +/
     package string pgsqlConvertParams(string query, out int count, bool standardStrings = true) @safe pure
     {
@@ -1148,8 +1149,17 @@ version(USE_PGSQL) {
             if (c == '?')
             {
                 res ~= query[copied .. i];
-                res ~= "$" ~ to!string(++count);
-                copied = ++i;
+                if (i + 1 < query.length && query[i + 1] == '?')
+                {
+                    res ~= "?"; // ?? is a literal ? (#281)
+                    i += 2;
+                }
+                else
+                {
+                    res ~= "$" ~ to!string(++count);
+                    i++;
+                }
+                copied = i;
             }
             else if (c == '\'' || c == '"')
             {
@@ -1230,6 +1240,12 @@ version(USE_PGSQL) {
         // standard_conforming_strings off: a backslash escapes in every literal
         assert(pgsqlConvertParams(`SELECT 'it\'s ?' || ?`, n, false) == `SELECT 'it\'s ?' || $1` && n == 1);
         assert(pgsqlConvertParams(`SELECT 'it\'s ?' || ?`, n) != `SELECT 'it\'s ?' || $1`); // on: the literal ends at \'
+        // ?? is a literal ? (JSONB operators, #281); ??? is one, then a placeholder
+        assert(pgsqlConvertParams("SELECT data ?? 'k', data ??| ?, data ??& ? FROM t WHERE id = ?", n)
+                == "SELECT data ? 'k', data ?| $1, data ?& $2 FROM t WHERE id = $3" && n == 3);
+        assert(pgsqlConvertParams("SELECT ???", n) == "SELECT ?$1" && n == 1);
+        assert(pgsqlConvertParams("SELECT '??', \"??\" -- ??", n) == "SELECT '??', \"??\" -- ??" && n == 0);
+        assert(pgsqlConvertParams("SELECT data ?? 'k'", n) == "SELECT data ? 'k'" && n == 0);
         // no placeholder: the same string
         assert(pgsqlConvertParams("SELECT 1", n) == "SELECT 1" && n == 0);
     }
