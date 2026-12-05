@@ -1100,6 +1100,7 @@ version(USE_SQLITE) {
             setString(parameterIndex, x.toISOExtString());
         }
         override void setVariant(int parameterIndex, Variant x) {
+            unqualify(x); // a const or immutable value (#238, #289)
             if (auto d = x.peek!Decimal) {
                 setDecimal(parameterIndex, *d);
                 return;

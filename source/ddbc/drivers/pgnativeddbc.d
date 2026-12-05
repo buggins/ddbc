@@ -65,7 +65,7 @@ version (USE_PGNATIVE)
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
     import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, emptyNotNull, newStatementSerial,
-        QueryTimeoutProperty;
+        QueryTimeoutProperty, unqualify;
 
     /// Translates postgresql-native errors into `SQLException`s.
     private T translate(T)(lazy T action, string context = null)
@@ -1081,6 +1081,7 @@ version (USE_PGNATIVE)
 
         override void setVariant(int parameterIndex, Variant x)
         {
+            unqualify(x); // a const or immutable value (#238, #289)
             setParam(parameterIndex, x);
         }
 

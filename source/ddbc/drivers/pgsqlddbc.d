@@ -1055,6 +1055,141 @@ version(USE_PGSQL) {
 
     ulong preparedStatementIndex = 1;
 
+    /++
+    Turns the `?` placeholders of `query` into `$1`, `$2`, ... and counts them in
+    `count`. A `?` in a string literal, a quoted identifier, a comment or a
+    dollar-quoted string stays as it is (#234). In a standard literal `'...'` only
+    `''` escapes a quote and a backslash is an ordinary character
+    (`standard_conforming_strings`, on by default since PostgreSQL 9.1); in an
+    escape string `E'...'` a backslash escapes the next character. With
+    `standardStrings` false (the setting off), a backslash escapes the next
+    character in every literal.
+    +/
+    package string pgsqlConvertParams(string query, out int count, bool standardStrings = true) @safe pure
+    {
+        import std.array : appender;
+
+        static bool identifierChar(char c) @safe pure nothrow @nogc
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+        }
+
+        // the index after the quoted text that starts at `start` (the opening quote), or the end of `query`
+        static size_t quotedEnd(string query, size_t start, char quote, bool backslashEscapes) @safe pure nothrow @nogc
+        {
+            size_t i = start + 1;
+            while (i < query.length)
+            {
+                if (backslashEscapes && query[i] == '\\')
+                    i += 2;
+                else if (query[i] == quote)
+                {
+                    if (i + 1 < query.length && query[i + 1] == quote)
+                        i += 2; // a doubled quote
+                    else
+                        return i + 1;
+                }
+                else
+                    i++;
+            }
+            return query.length;
+        }
+
+        auto res = appender!string;
+        size_t copied; // query[0 .. copied] is in res
+        size_t i;
+        while (i < query.length)
+        {
+            const c = query[i];
+            if (c == '?')
+            {
+                res ~= query[copied .. i];
+                res ~= "$" ~ to!string(++count);
+                copied = ++i;
+            }
+            else if (c == '\'' || c == '"')
+            {
+                // E'...' (an E that doesn't end an identifier, which may contain $)
+                const escapes = c == '\'' && (!standardStrings || (i > 0 && (query[i - 1] == 'E' || query[i - 1] == 'e')
+                    && (i < 2 || !(identifierChar(query[i - 2]) || query[i - 2] == '$'))));
+                i = quotedEnd(query, i, c, escapes);
+            }
+            else if (c == '-' && i + 1 < query.length && query[i + 1] == '-')
+            {
+                while (i < query.length && query[i] != '\n')
+                    i++;
+            }
+            else if (c == '/' && i + 1 < query.length && query[i + 1] == '*')
+            {
+                size_t end = i + 2;
+                int depth = 1; // block comments nest in PostgreSQL
+                while (end < query.length && depth > 0)
+                {
+                    if (query[end] == '/' && end + 1 < query.length && query[end + 1] == '*')
+                    {
+                        depth++;
+                        end += 2;
+                    }
+                    else if (query[end] == '*' && end + 1 < query.length && query[end + 1] == '/')
+                    {
+                        depth--;
+                        end += 2;
+                    }
+                    else
+                        end++;
+                }
+                i = end;
+            }
+            else if (c == '$' && (i == 0 || !identifierChar(query[i - 1])))
+            {
+                // $tag$ ... $tag$ (the tag empty or an identifier); $1 is a parameter, left alone
+                size_t t = i + 1;
+                while (t < query.length && identifierChar(query[t]) && !(t == i + 1 && query[t] >= '0' && query[t] <= '9'))
+                    t++;
+                if (t < query.length && query[t] == '$')
+                {
+                    const tag = query[i .. t + 1];
+                    size_t end = t + 1;
+                    while (end < query.length && !(end + tag.length <= query.length && query[end .. end + tag.length] == tag))
+                        end++;
+                    i = end + tag.length <= query.length ? end + tag.length : query.length;
+                }
+                else
+                    i++;
+            }
+            else
+                i++;
+        }
+        if (copied == 0)
+            return query;
+        res ~= query[copied .. $];
+        return res.data;
+    }
+
+    ///
+    @safe pure unittest
+    {
+        int n;
+        assert(pgsqlConvertParams("SELECT * FROM t WHERE a = ? AND b = ?", n) == "SELECT * FROM t WHERE a = $1 AND b = $2" && n == 2);
+        // a standard literal ending in a backslash, and an escape string ending in an escaped backslash (#234)
+        assert(pgsqlConvertParams(`SELECT * FROM t WHERE a = 'C:\' AND b = ?`, n) == `SELECT * FROM t WHERE a = 'C:\' AND b = $1` && n == 1);
+        assert(pgsqlConvertParams(`SELECT * FROM t WHERE a = E'C:\\' AND b = ?`, n) == `SELECT * FROM t WHERE a = E'C:\\' AND b = $1` && n == 1);
+        // escaped quotes: '' in a literal, \' in an escape string; a ? inside stays
+        assert(pgsqlConvertParams(`SELECT 'it''s ?', E'it\'s ?', ?`, n) == `SELECT 'it''s ?', E'it\'s ?', $1` && n == 1);
+        // an identifier ending in e before a quote is no escape string prefix
+        assert(pgsqlConvertParams(`SELECT name'a\' , ?`, n) == `SELECT name'a\' , $1` && n == 1);
+        // quoted identifiers, comments (nested), dollar quotes
+        assert(pgsqlConvertParams("SELECT \"a?\", ? -- ?\n, ? /* ? /* ? */ ? */ , $$?$$, $q$ ? $q$, ?", n)
+                == "SELECT \"a?\", $1 -- ?\n, $2 /* ? /* ? */ ? */ , $$?$$, $q$ ? $q$, $3" && n == 3);
+        // an identifier ending in $e before a quote is no escape string prefix either
+        assert(pgsqlConvertParams(`SELECT a$e'x\' , ?`, n) == `SELECT a$e'x\' , $1` && n == 1);
+        // standard_conforming_strings off: a backslash escapes in every literal
+        assert(pgsqlConvertParams(`SELECT 'it\'s ?' || ?`, n, false) == `SELECT 'it\'s ?' || $1` && n == 1);
+        assert(pgsqlConvertParams(`SELECT 'it\'s ?' || ?`, n) != `SELECT 'it\'s ?' || $1`); // on: the literal ends at \'
+        // no placeholder: the same string
+        assert(pgsqlConvertParams("SELECT 1", n) == "SELECT 1" && n == 0);
+    }
+
     class PGSQLPreparedStatement : PGSQLStatement, PreparedStatement {
     	string query;
     	int paramCount;
@@ -1066,31 +1201,11 @@ version(USE_PGSQL) {
         //PGresult * rs;
 
         string convertParams(string query) {
-            string res;
-            int count = 0;
-            bool insideString = false;
-            char lastChar = 0;
-            foreach(ch; query) {
-                if (ch == '\'') {
-                    if (insideString) {
-                        if (lastChar != '\\')
-                            insideString = false;
-                    } else {
-                        insideString = true;
-                    }
-                    res ~= ch;
-                } else if (ch == '?') {
-                    if (!insideString) {
-                        count++;
-                        res ~= "$" ~ to!string(count);
-                    } else {
-                        res ~= ch;
-                    }
-                } else {
-                    res ~= ch;
-                }
-                lastChar = ch;
-            }
+            // a session with standard_conforming_strings off reads backslashes as escapes in every literal
+            const scs = PQparameterStatus(conn.getConnection(), "standard_conforming_strings");
+            const standardStrings = scs is null || fromStringz(scs) != "off";
+            int count;
+            const res = pgsqlConvertParams(query, count, standardStrings);
             paramCount = count;
             return res;
         }
@@ -1357,6 +1472,7 @@ version(USE_PGSQL) {
         }
 
     	override void setVariant(int parameterIndex, Variant x) {
+    	    unqualify(x); // a const or immutable value (#238, #289)
     	    if (auto d = x.peek!Decimal) {
     	        setDecimal(parameterIndex, *d);
     	        return;

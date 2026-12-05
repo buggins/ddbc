@@ -49,6 +49,18 @@ version(USE_MYSQL) {
             assertThrown!SQLException(rs.getUbytes(1));
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/238
+        public void testQualifiedVariants() {
+            import ddbc.test.common : checkQualifiedVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            stmt.executeUpdate("CREATE TABLE ddbc_qualified (id INT, n BIGINT, d DATE, dt DATETIME, s VARCHAR(20), b VARBINARY(20))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+            checkQualifiedVariants(conn, "ddbc_qualified");
+        }
+
         /// The pool ends a transaction started with START TRANSACTION while auto-commit is on (#245).
         @Test
         public void testPoolEndsSqlTransaction() {
