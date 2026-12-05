@@ -31,6 +31,21 @@ class SQLiteTest : DdbcTestFixture {
         );
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/220
+    public void testPodsRanges() {
+        import ddbc.test.common : checkPodsRanges;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+        stmt.executeUpdate("CREATE TABLE pods_item (id INTEGER PRIMARY KEY, name TEXT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+        stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+        checkPodsRanges(conn);
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/215
     public void testBareUrlItem() {
         checkBareUrlItem();
@@ -829,7 +844,10 @@ class SQLitePodTest : DdbcTestFixture {
 
         assertFalse(users.empty());
 
+        // (before #220, the empty() above consumed the row, so this loop never ran and its checks never failed)
+        int rows;
         foreach(ref u; users) {
+            rows++;
             //writeln("id: ", u.id, " name: ", u.name, " flags: ", u.flags, ", dob: ", u.dob, ", created: ", u.created, ", updated: ", u.updated);
 
             assertEquals(1, u.id);
@@ -849,14 +867,15 @@ class SQLitePodTest : DdbcTestFixture {
             assertEquals(45, u.created.minute);
             assertEquals(0, u.created.second);
 
-            // updated SysTime "2010-12-30T03:15:28Z":
+            // updated SysTime "2010-12-30T00:00:00Z":
             assertEquals(2010, u.updated.year);
 		    assertEquals(12, u.updated.month);
 		    assertEquals(30, u.updated.day);
-		    assertEquals(3, u.updated.hour);
-            assertEquals(15, u.updated.minute);
-            assertEquals(28, u.updated.second);
+		    assertEquals(0, u.updated.hour);
+            assertEquals(0, u.updated.minute);
+            assertEquals(0, u.updated.second);
         }
+        assertEquals(1, rows);
     }
 
     @Test
