@@ -258,10 +258,16 @@ not be worth a retry (e.g. a duplicate key), already had its class.
 | PGNATIVE, PGSQL | the server's | 0 | 40P01, 40001 | 55P03, the query timeout (HYT00) | FATAL errors, 57P01–57P03 |
 | MySQL | the server's | the server's | 1213 | 1205, 3024, 1969 | class 08, 1927, network failures |
 | MSSQL | 40001, HYT00, 08006 for the classified errors | error number | 1205, 3960 | 1222, `command_timeout` | severity 20 or more (e.g. 596) |
-| ORACLE | 40001, HYT00, 08006, 57014 for the classified errors | ORA number | 60, 8177 | 54, 2049, 30006, `call_timeout` | ORA-00028, ORA-03113, ... |
+| ORACLE | 40001, HYT00, 08006, 57014 for the classified errors, also under ORA-00604 or ORA-12801 (see below) | ORA number | 60, 8177 | 54, 2049, 30006, `call_timeout` | ORA-00028, ORA-03113, ... |
 | ClickHouse | HYT00, 57014 for the classified errors | exception code | – | 159 (`max_execution_time`) | network failures |
 | SQLite | 40001, HYT00, 57014 for the classified errors | extended result code | `SQLITE_BUSY_SNAPSHOT` | `SQLITE_BUSY` | – |
 | ODBC | the driver's (HY008, operation canceled, becomes 57014) | native code | class 40 | HYT00, HYT01 (SQL Server's lock timeout 1222 arrives as 42000) | class 08 |
+
+Oracle reports an error that stopped recursive SQL (the server's own statements for a call, such as dictionary
+lookups) as ORA-00604, with the error itself on the next line; ORA-12801 does the same for a parallel query server.
+The driver classifies such an error by the error behind it (a cancel under ORA-00604 gets 57014, a deadlock 40001),
+and `getErrorCode()` stays the server's 604 or 12801 (#297). So check the SQLSTATE or the class, not the error code;
+the number of the error behind it is `causeCode` of the chained oracle-native `ServerException` (`next`).
 
 Network failures and failed connects are `SQLNonTransientConnectionException` in every driver (08006, 08001).
 An `Error` from a client library (a failed assert, a range error) is not turned into an `SQLException`: it reaches

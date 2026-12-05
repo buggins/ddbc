@@ -83,6 +83,9 @@ version (USE_ORACLE)
      * SQLSTATE and a class (#246): ORA-00060 (deadlock) and ORA-08177 (can't serialize) → 40001; ORA-00054
      * (resource busy), ORA-30006 (WAIT timeout), ORA-02049 (distributed lock timeout) and oracle-native's call
      * timeout → HYT00; a session-fatal error (ORA-00028, ORA-03113, ...) → 08006; ORA-01013 from a cancel → 57014.
+     * An error under ORA-00604 (it stopped recursive SQL) or ORA-12801 (parallel query server) is classified by the
+     * error behind it, oracle-native's `causeCode`; the error code stays the server's 604 or 12801, and the chained
+     * `ServerException` (`next`) has the `causeCode` (#297).
      */
     private SQLException oraError(DbException e, string msg)
     {
@@ -93,7 +96,7 @@ version (USE_ORACLE)
             const code = server.code;
             if (server.sessionLost)
                 return makeSQLException(msg, "08006", code, SQLErrorKind.connection, e);
-            switch (code)
+            switch (server.causeCode)
             {
             case 60:
             case 8177:
@@ -120,6 +123,27 @@ version (USE_ORACLE)
         assert(cast(SQLTimeoutException) e && e.getErrorCode() == 1013);
         e = oraError(new OR.ServerException(1013, "ORA-01013: user requested cancel"), "cancel");
         assert(typeid(e) == typeid(SQLException) && e.getSQLState() == "57014");
+        // errors that stopped recursive SQL: by the error behind ORA-00604, with the code 604 kept (#297)
+        enum recursive = "ORA-00604: Error occurred at recursive SQL level 1. Check subsequent errors.\n";
+        e = oraError(new OR.ServerException(604, recursive ~ "ORA-01013: User requested cancel of current operation."),
+                "cancel");
+        assert(typeid(e) == typeid(SQLException) && e.getSQLState() == "57014" && e.getErrorCode() == 604);
+        e = oraError(new OR.ServerException(604, recursive ~ "ORA-00060: deadlock detected"), "deadlock");
+        assert(cast(SQLTransactionRollbackException) e && e.getSQLState() == "40001" && e.getErrorCode() == 604);
+        e = oraError(new OR.ServerException(604, recursive ~ "ORA-00028: your session has been killed"), "killed");
+        assert(cast(SQLNonTransientConnectionException) e && e.getErrorCode() == 604);
+        e = oraError(new OR.ServerException(604, recursive ~ "ORA-00942: table or view does not exist"), "other");
+        assert(e.getSQLState() is null && e.getErrorCode() == 604);
+        e = oraError(new OR.ServerException(604, recursive ~ "ORA-06512: at \"SYS.TRG\", line 3\nORA-01013: cancel"),
+                "backtrace");
+        assert(e.getSQLState() == "57014" && e.getErrorCode() == 604);
+        e = oraError(new OR.ServerException(12_801, "ORA-12801: error signaled in parallel query server P000\n"
+                ~ "ORA-01013: user requested cancel of current operation"), "parallel");
+        assert(e.getSQLState() == "57014" && e.getErrorCode() == 12_801);
+        // the call timeout under ORA-00604: still a timeout (oracle-native raises StatementTimeoutException)
+        e = oraError(new OR.StatementTimeoutException(recursive ~ "ORA-01013: user requested cancel", "1 sec"),
+                "timeout");
+        assert(cast(SQLTimeoutException) e && e.getSQLState() == "HYT00" && e.getErrorCode() == 1013);
         e = oraError(new OR.ServerException(28, "ORA-00028: your session has been killed"), "killed");
         assert(cast(SQLNonTransientConnectionException) e && e.getErrorCode() == 28);
         e = oraError(new OR.ServerException(942, "ORA-00942: table or view does not exist"), "no table");
