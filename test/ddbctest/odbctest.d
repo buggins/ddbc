@@ -49,6 +49,25 @@ version(USE_ODBC) {
             checkPodsRanges(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/239
+        public void testBytesNullAndEmpty() {
+            import ddbc.test.common : checkBytesNullAndEmpty;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            stmt.executeUpdate("CREATE TABLE ddbc_bytes (id INT PRIMARY KEY, b VARBINARY(MAX))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            checkBytesNullAndEmpty(conn, "ddbc_bytes");
+            // an empty string is a non-null empty string, as in the other drivers
+            ddbc.core.ResultSet rs = stmt.executeQuery("SELECT '', N''");
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            const narrow = rs.getString(1), wide = rs.getString(2);
+            assertTrue(narrow !is null && narrow.length == 0 && wide !is null && wide.length == 0);
+            assertFalse(rs.wasNull());
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

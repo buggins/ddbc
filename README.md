@@ -122,6 +122,14 @@ A NULL reads as the getter type's default (`0`, a null string or array, `Decimal
 value. Before ddbc 0.15, `getSysTime` and `getDateTime` returned the current time for a NULL in the MySQL, libpq,
 ODBC and SQLite drivers (#86, #226).
 
+`setBytes` and `setUbytes` bind a `null` array as NULL and an empty one as an empty value. In D, `[]`
+and `new ubyte[0]` are null arrays; an empty array that isn't null is a zero-length slice, e.g. `buffer[0 .. 0]`.
+`getBytes` and `getUbytes` return an empty value as such a non-null empty array, so a value read and bound again
+stays empty.
+Before ddbc 0.17, ClickHouse and ODBC bound a `null` byte array as an empty value, libpq bound an empty one as NULL
+and reported an empty string or `bytea` as NULL, and MySQL and ODBC couldn't read binary columns with `getUbytes`
+(#239).
+
 ### Exact decimals
 
 `getDecimal` and `setDecimal` read and write `DECIMAL`/`NUMERIC` values exactly, as a `Decimal`

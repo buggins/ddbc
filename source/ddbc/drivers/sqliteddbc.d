@@ -1396,7 +1396,8 @@ version(USE_SQLITE) {
             byte[] res = new byte[len];
             for (int i=0; i<len; i++)
                 res[i] = bytes[i];
-            return res;
+            // an empty value is a non-null empty array, so that binding it again doesn't store a NULL (#239)
+            return sqlite3_column_type(rs, columnIndex - 1) == SQLITE_NULL ? null : emptyNotNull(res);
         }
         override ubyte[] getUbytes(int columnIndex) {
             checkClosed();
@@ -1408,7 +1409,8 @@ version(USE_SQLITE) {
             ubyte[] res = new ubyte[len];
             for (int i=0; i<len; i++)
                 res[i] = bytes[i];
-            return res;
+            // an empty value is a non-null empty array, so that binding it again doesn't store a NULL (#239)
+            return sqlite3_column_type(rs, columnIndex - 1) == SQLITE_NULL ? null : emptyNotNull(res);
         }
         override string getString(int columnIndex) {
             checkClosed();
