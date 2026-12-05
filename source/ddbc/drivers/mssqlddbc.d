@@ -61,7 +61,7 @@ version (USE_MSSQL)
     import mssql.params : rewritePlaceholders;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, unqualified,
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, unqualify,
         newStatementSerial, QueryTimeoutProperty;
 
     /// Translates mssql-native errors into `SQLException`s.
@@ -1237,7 +1237,7 @@ version (USE_MSSQL)
 
         override void setVariant(int parameterIndex, Variant x)
         {
-            x = unqualified(x); // a const or immutable value (#238)
+            unqualify(x); // a const or immutable value (#238, #289)
             if (auto v = x.peek!SysTime)
                 setSysTime(parameterIndex, *v);
             else if (auto v = x.peek!(byte[]))
