@@ -478,6 +478,16 @@ a column's scale gets the fraction without trailing zeros, and years outside 000
 fraction only with drivers that send it as text (SQL Server's ODBC Driver 17/18); FreeTDS and the legacy driver
 report it as `SQL_TYPE_TIME`, without one.
 
+`executeUpdate(sql, insertId)` and `PreparedStatement.executeUpdate(insertId)` give `SCOPE_IDENTITY()` of the
+statement as a `long`, or an empty Variant when it inserted no identity value, as the native driver does. They need
+SQL Server; with other data sources they throw `SQLFeatureNotSupportedException` before running anything. They are
+meant for INSERT, UPDATE, DELETE and MERGE: the statement runs in a scope of its own (`sp_executesql`, or the prepared
+statement's `sp_prepexec`/`sp_execute`) together with the select of the id, so temp tables it creates are dropped and
+its SET options end with it, and statements that must be alone in a batch (CREATE VIEW, ...) fail. A prepared
+statement is prepared again, on the server, whenever it switches between `executeUpdate(insertId)` and the other
+execute methods. Before ddbc 0.17 the id was empty, text, or the id of an earlier insert, and a prepared statement
+failed when executed again (#210).
+
 ### Oracle (native)
 
 Use the `ORACLE` configuration (`"subConfigurations": { "ddbc": "ORACLE" }`): Oracle Net (TNS/TTC) in pure D through

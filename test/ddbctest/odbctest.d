@@ -41,6 +41,13 @@ version(USE_ODBC) {
             checkSqlServerTemporalText(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/210
+        public void testInsertId() {
+            import ddbc.test.common : checkSqlServerInsertId;
+
+            checkSqlServerInsertId(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/220
         public void testPodsRanges() {
             import ddbc.test.common : checkPodsRanges;
@@ -575,7 +582,7 @@ version(USE_ODBC) {
             assertFalse(rs.next()); // again, after the cursor was closed
         }
 
-        // executeUpdate with an insert id doesn't leave a cursor open (#208). The id itself: #210
+        // executeUpdate with an insert id doesn't leave a cursor open (#208). The id itself: checkSqlServerInsertId (#210)
         @Test
         public void testInsertIdLeavesNoCursor() {
             Statement stmt = conn.createStatement();
