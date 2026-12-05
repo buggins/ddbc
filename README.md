@@ -352,6 +352,11 @@ package (e.g. `libpq-dev` or `postgresql-libs`). On Windows, install PostgreSQL 
 its `bin` directory, e.g. `C:\Program Files\PostgreSQL\17\bin`, to `PATH`: `libpq.dll` needs the other DLLs in that
 directory (OpenSSL, libintl, ...). ddbc no longer ships its own `libpq.dll`.
 
+Timestamps are read as by the native driver: `getSysTime` reads a `timestamp` as UTC (with its fraction) and a `date`
+as midnight UTC; `getDateTime`, `getDate` and `getTime` read a `timestamptz` in UTC, whatever the session's time zone.
+Before ddbc 0.17 these conversions threw (#228). A value outside what the driver parses (`infinity`, BC dates, years
+beyond 9999) is kept as text: its timestamp getters throw an `SQLException`, the rest of the result reads.
+
 ### PostgreSQL (native)
 
 Use the `PGNATIVE` configuration (`"subConfigurations": { "ddbc": "PGNATIVE" }`): the PostgreSQL protocol in pure D

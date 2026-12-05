@@ -31,6 +31,8 @@ version(USE_PGSQL) {
     import std.datetime : Date, DateTime, TimeOfDay;
     import std.datetime.date;
     import std.datetime.systime;
+    import std.datetime.timezone : UTC;
+    import core.time : dur, Duration;
     import std.exception : enforce;
     static if (__traits(compiles, (){ import std.logger; } )) {
         import std.logger;
@@ -248,6 +250,34 @@ version(USE_PGSQL) {
 
     string bytesToBytea(byte[] bytes) {
         return ubytesToBytea(cast(ubyte[])bytes);
+    }
+
+    /// The fractional seconds of a timestamp's text (`2019-09-15 15:18:51.25`), to 100 ns; zero without any.
+    private Duration fractionOf(string s) {
+        import std.string : indexOf;
+
+        const dot = s.indexOf('.');
+        if (dot < 0)
+            return Duration.zero;
+        long hnsecs;
+        int digits;
+        foreach (c; s[dot + 1 .. $]) {
+            if (c < '0' || c > '9')
+                break;
+            if (digits < 7) {
+                hnsecs = hnsecs * 10 + (c - '0');
+                digits++;
+            }
+        }
+        for (; digits < 7; digits++)
+            hnsecs *= 10;
+        return dur!"hnsecs"(hnsecs);
+    }
+
+    unittest {
+        assert(fractionOf("2019-09-15 15:18:51") == Duration.zero);
+        assert(fractionOf("2019-09-15 15:18:51.25") == dur!"msecs"(250));
+        assert(fractionOf("2019-09-15 15:18:51.123456") == dur!"usecs"(123_456));
     }
 
     string ubytesToBytea(ubyte[] bytes) {
@@ -842,7 +872,9 @@ version(USE_PGSQL) {
     		return conn;
     	}
 
-        private void fillData(PGresult * res, ref Variant[][] data) {
+        // `fractions[col][row]`: the fractional seconds of `timestamp` values, which are DateTime (#228); only
+        // timestamp columns get an array
+        private void fillData(PGresult * res, ref Variant[][] data, ref Duration[][] fractions) {
             int rows = PQntuples(res);
             int fieldCount = PQnfields(res);
             int[] fmts = new int[fieldCount];
@@ -851,6 +883,10 @@ version(USE_PGSQL) {
                 fmts[col] = PQfformat(res, col);
                 types[col] = cast(int)PQftype(res, col);
             }
+            fractions = new Duration[][](fieldCount);
+            foreach (col, t; types)
+                if (t == TIMESTAMPOID)
+                    fractions[col] = new Duration[rows];
             for (int row = 0; row < rows; row++) {
                 Variant[] v = new Variant[fieldCount];
                 for (int col = 0; col < fieldCount; col++) {
@@ -903,14 +939,21 @@ version(USE_PGSQL) {
                                     v[col] = byteaToUbytes(s);
                                     break;
                                 case TIMESTAMPOID:
-                                    //writeln("TIMESTAMPOID: " ~ s);
-                                    v[col] = DateTime.fromISOExtString( s.translate( [ ' ': 'T' ] ).split( '.' ).front() );
-                                    // todo: use new function in ddbc.utils: parseDateTime(s);
+                                    // infinity, BC dates, years beyond 9999: kept as text, so that only a getter
+                                    // on this cell fails (with an SQLException), not the whole query (#228)
+                                    try {
+                                        v[col] = DateTime.fromISOExtString( s.translate( [ ' ': 'T' ] ).split( '.' ).front() );
+                                        fractions[col][row] = fractionOf(s); // for getSysTime (#228)
+                                    } catch (DateTimeException e) {
+                                        v[col] = s;
+                                    }
                                     break;
                                 case TIMESTAMPTZOID:
-                                    //writeln("TIMESTAMPTZOID: " ~ s);
-                                    v[col] = SysTime.fromISOExtString( s.translate( [ ' ': 'T' ] ) );
-                                    // todo: use new function in ddbc.utils: parseSysTime(s);
+                                    // as above; also offsets with seconds (local mean time of old dates)
+                                    try
+                                        v[col] = SysTime.fromISOExtString( s.translate( [ ' ': 'T' ] ) );
+                                    catch (DateTimeException e)
+                                        v[col] = s;
                                     break;
                                 case TIMEOID:
                                     v[col] = parseTimeoid(s);
@@ -972,8 +1015,9 @@ version(USE_PGSQL) {
             int rows = PQntuples(res);
             int fieldCount = PQnfields(res);
             Variant[][] data;
-            fillData(res, data);
-            resultSet = new PGSQLResultSet(this, data, metadata);
+            Duration[][] fractions;
+            fillData(res, data, fractions);
+            resultSet = new PGSQLResultSet(this, data, metadata, fractions);
     		return resultSet;
     	}
 
@@ -1235,8 +1279,9 @@ version(USE_PGSQL) {
             int rows = PQntuples(res);
             int fieldCount = PQnfields(res);
             Variant[][] data;
-            fillData(res, data);
-            resultSet = new PGSQLResultSet(this, data, metadata);
+            Duration[][] fractions;
+            fillData(res, data, fractions);
+            resultSet = new PGSQLResultSet(this, data, metadata, fractions);
             return resultSet;
         }
 
@@ -1398,6 +1443,7 @@ version(USE_PGSQL) {
     class PGSQLResultSet : ResultSetImpl {
     	private PGSQLStatement stmt;
         private Variant[][] data;
+        private Duration[][] fractions; // [col][row]: of timestamp values (#228); null for other columns
     	ResultSetMetaData metadata;
     	private bool closed;
     	private int currentRowIndex;
@@ -1430,9 +1476,10 @@ version(USE_PGSQL) {
     		stmt.unlock();
     	}
 
-    	this(PGSQLStatement stmt, Variant[][] data, ResultSetMetaData metadata) {
+    	this(PGSQLStatement stmt, Variant[][] data, ResultSetMetaData metadata, Duration[][] fractions = null) {
     		this.stmt = stmt;
     		this.data = data;
+    		this.fractions = fractions;
     		this.metadata = metadata;
     		closed = false;
     		rowCount = cast(int)data.length;
@@ -1707,9 +1754,18 @@ version(USE_PGSQL) {
             Variant v = getValue(columnIndex);
             if (lastIsNull)
                 return SysTime.init; // NULL (#226)
-            if (v.convertsTo!(SysTime)) {
-                return v.get!SysTime();
+            // timestamptz: in UTC, as the native driver returns it (its text is in the session's time zone, #228)
+            if (auto st = v.peek!SysTime)
+                return st.toUTC();
+            // timestamp, read as DateTime: in UTC, with its fraction; date: midnight in UTC (#228)
+            if (auto dt = v.peek!DateTime) {
+                const col = columnIndex - 1;
+                const fraction = col < fractions.length && fractions[col].length ? fractions[col][currentRowIndex]
+                    : Duration.zero;
+                return SysTime(*dt, fraction, UTC());
             }
+            if (auto d = v.peek!Date)
+                return SysTime(DateTime(*d), UTC());
             throw new SQLException("Cannot convert '" ~ v.toString() ~ "' to SysTime");
         }
 
@@ -1723,6 +1779,11 @@ version(USE_PGSQL) {
     		if (v.convertsTo!(DateTime)) {
     			return v.get!DateTime();
     		}
+    		// timestamptz: in UTC, as the native driver reads it (its text is in the session's time zone, #228)
+    		if (auto st = v.peek!SysTime)
+    			return cast(DateTime) st.toUTC();
+    		if (auto d = v.peek!Date)
+    			return DateTime(*d); // midnight
     		throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ " to DateTime. '" ~ v.toString() ~ "'");
     	}
     	override Date getDate(int columnIndex) {
@@ -1735,6 +1796,11 @@ version(USE_PGSQL) {
     		if (v.convertsTo!(Date)) {
     			return v.get!Date();
     		}
+    		// the date of a timestamp; of a timestamptz in UTC (#228)
+    		if (auto dt = v.peek!DateTime)
+    			return dt.date;
+    		if (auto st = v.peek!SysTime)
+    			return (cast(DateTime) st.toUTC()).date;
     		throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ " to Date. '" ~ v.toString() ~ "'");
     	}
     	override TimeOfDay getTime(int columnIndex) {
@@ -1747,6 +1813,11 @@ version(USE_PGSQL) {
     		if (v.convertsTo!(TimeOfDay)) {
     			return v.get!TimeOfDay();
     		}
+    		// the time of a timestamp; of a timestamptz in UTC (#228)
+    		if (auto dt = v.peek!DateTime)
+    			return dt.timeOfDay;
+    		if (auto st = v.peek!SysTime)
+    			return (cast(DateTime) st.toUTC()).timeOfDay;
     		throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ " to TimeOfDay. '" ~ v.toString() ~ "'");
     	}
 
