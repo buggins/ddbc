@@ -423,7 +423,14 @@ version (USE_CLICKHOUSE)
         {
             import std.uri : encodeComponent;
 
-            string[string] all = mergeUrlParams(url, params);
+            // clickhoused's synonyms (CH.ConnectionOptions.fromParams), canonical before merging (#215)
+            static string[string] aliases()
+            {
+                return ["database": "database", "dbname": "database", "compress": "compress",
+                    "compression": "compress", "secure": "secure", "tls": "secure"];
+            }
+
+            string[string] all = mergeUrlParams(url, params, false, aliases());
             string dsn = url;
             string separator = "?";
             foreach (k, v; all)

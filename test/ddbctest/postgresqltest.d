@@ -53,6 +53,11 @@ version(PostgresTests) {
             checkPodsRanges(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;
@@ -218,6 +223,59 @@ version(PostgresTests) {
                 assertTrue(victim.isClosed());
                 vs.close();
                 victim.close();
+            }
+        }
+
+        /// `timestamp` and `timestamptz` read with every timestamp getter (#228): a timestamp in UTC through getSysTime
+        /// with its fraction, a timestamptz in UTC through the others, whatever the session's time zone.
+        @Test
+        public void testTimestampConversions() {
+            import core.time : dur;
+            import std.datetime.timezone : UTC;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("SET TIME ZONE INTERVAL '+05:00' HOUR TO MINUTE");
+            scope(exit) stmt.executeUpdate("RESET TIME ZONE");
+            ddbc.core.ResultSet rs = stmt.executeQuery("SELECT TIMESTAMP '2019-09-15 15:18:51.25', "
+                    ~ "TIMESTAMPTZ '2019-09-15 15:18:51.25+02', DATE '2019-09-15'");
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            // timestamp
+            assertEquals(DateTime(2019, 9, 15, 15, 18, 51), rs.getDateTime(1));
+            assertEquals(SysTime(DateTime(2019, 9, 15, 15, 18, 51), dur!"msecs"(250), UTC()), rs.getSysTime(1));
+            assertEquals(Date(2019, 9, 15), rs.getDate(1));
+            assertEquals(TimeOfDay(15, 18, 51), rs.getTime(1));
+            // timestamptz: the instant, and its date and time in UTC
+            assertEquals(SysTime(DateTime(2019, 9, 15, 13, 18, 51), dur!"msecs"(250), UTC()), rs.getSysTime(2));
+            assertEquals(DateTime(2019, 9, 15, 13, 18, 51), rs.getDateTime(2));
+            assertEquals(Date(2019, 9, 15), rs.getDate(2));
+            assertEquals(TimeOfDay(13, 18, 51), rs.getTime(2));
+            assertEquals(13, rs.getSysTime(2).hour); // in UTC, not at the session's +05:00
+            // date: midnight
+            assertEquals(DateTime(2019, 9, 15, 0, 0, 0), rs.getDateTime(3));
+            assertEquals(SysTime(DateTime(2019, 9, 15, 0, 0, 0), UTC()), rs.getSysTime(3));
+
+            // a prepared statement, microseconds, and a NULL timestamp next to a value
+            PreparedStatement ps = conn.prepareStatement("SELECT CAST(NULL AS TIMESTAMP), "
+                    ~ "TIMESTAMP '2019-09-15 15:18:51.123456' WHERE 1 = ?");
+            scope(exit) ps.close();
+            ps.setInt(1, 1);
+            ddbc.core.ResultSet prs = ps.executeQuery();
+            scope(exit) prs.close();
+            assertTrue(prs.next());
+            assertEquals(SysTime.init, prs.getSysTime(1));
+            assertTrue(prs.wasNull());
+            assertEquals(SysTime(DateTime(2019, 9, 15, 15, 18, 51), dur!"usecs"(123_456), UTC()), prs.getSysTime(2));
+
+            version (USE_PGSQL) {
+                // a value the libpq driver doesn't parse is kept as text: the rest of the row reads
+                ddbc.core.ResultSet odd = stmt.executeQuery("SELECT TIMESTAMP 'infinity', 7");
+                scope(exit) odd.close();
+                assertTrue(odd.next());
+                assertThrown!SQLException(odd.getSysTime(1));
+                assertEquals("infinity", odd.getString(1));
+                assertEquals(7, odd.getInt(2));
             }
         }
 

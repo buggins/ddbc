@@ -187,7 +187,24 @@ version (USE_PGNATIVE)
                 p["dbname"] = value;
                 break;
             case "ssl":
-                p["sslmode"] = parseFlag(key, value) ? "require" : "disable";
+            case "sslmode": // ssl is an alias (#215): a boolean is require or disable, other values a mode
+                switch (value.toLower)
+                {
+                case "true":
+                case "yes":
+                case "on":
+                case "1":
+                    p["sslmode"] = "require";
+                    break;
+                case "false":
+                case "no":
+                case "off":
+                case "0":
+                    p["sslmode"] = "disable";
+                    break;
+                default:
+                    p["sslmode"] = value;
+                }
                 break;
             case "auto_commit":
             case "autocommit":
@@ -445,7 +462,15 @@ version (USE_PGNATIVE)
          */
         this(string url, string[string] params)
         {
-            string[string] all = mergeUrlParams(url, params);
+            // the keys that name one option (optionsFromUrl), canonical before merging (#215)
+            static string[string] aliases()
+            {
+                return ["user": "user", "username": "user", "uid": "user", "password": "password", "pwd": "password",
+                    "database": "database", "dbname": "database", "ssl": "sslmode", "sslmode": "sslmode",
+                    "auto_commit": "auto_commit", "autocommit": "auto_commit"];
+            }
+
+            string[string] all = mergeUrlParams(url, params, false, aliases());
             auto options = optionsFromUrl(url, all, autoCommit);
             try
             {
