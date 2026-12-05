@@ -197,6 +197,86 @@ void checkSqlServerTemporalText(Connection conn) {
 }
 
 /++
+`executeUpdate` with an insert id gives SQL Server's `SCOPE_IDENTITY()` of the statement as a `long`, or an
+empty Variant when it inserted no identity value, the same in the ODBC and the native driver (#210). A
+prepared statement stays usable afterwards.
++/
+void checkSqlServerInsertId(Connection conn) {
+    import std.exception : assertThrown;
+    import std.variant : Variant;
+    import ddbc.core : PreparedStatement, ResultSet, SQLException;
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    stmt.executeUpdate("DROP TABLE IF EXISTS insert_ids; DROP TABLE IF EXISTS insert_ids_other");
+    scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS insert_ids; DROP TABLE IF EXISTS insert_ids_other");
+    stmt.executeUpdate("CREATE TABLE insert_ids (id INT IDENTITY(1, 1) PRIMARY KEY, x INT UNIQUE, s NVARCHAR(20))");
+    stmt.executeUpdate("CREATE TABLE insert_ids_other (id INT IDENTITY(100, 1), x INT)");
+
+    void expectId(long expected, Variant id) {
+        assertTrue(id.type == typeid(long), id.type.toString);
+        assertEquals(expected, id.get!long);
+    }
+
+    Variant id;
+    // a quote in the query (the ODBC driver runs it in an sp_executesql string)
+    assertEquals(1, stmt.executeUpdate("INSERT INTO insert_ids (x, s) VALUES (1, N'it''s')", id));
+    expectId(1, id);
+    // the id of this statement, not of another table's insert before it
+    stmt.executeUpdate("INSERT INTO insert_ids_other (x) VALUES (1)");
+    assertEquals(1, stmt.executeUpdate("INSERT INTO insert_ids (x) VALUES (2)", id));
+    expectId(2, id);
+    // an OUTPUT clause gives a result of its own: the id is still SCOPE_IDENTITY()
+    assertEquals(1, stmt.executeUpdate("INSERT INTO insert_ids (x) OUTPUT INSERTED.x VALUES (30)", id));
+    expectId(3, id);
+    // also one that isn't a number (it isn't read as the id)
+    assertEquals(1, stmt.executeUpdate("INSERT INTO insert_ids (x, s) OUTPUT INSERTED.s, INSERTED.id VALUES (31, N'out')", id));
+    expectId(4, id);
+    // ODBC escapes: T-SQL parses these itself, also in the ODBC driver's sp_executesql string
+    assertEquals(1, stmt.executeUpdate("INSERT INTO insert_ids (x, s) VALUES (32, {fn CONCAT(N'a', N'b')})", id));
+    expectId(5, id);
+    // no identity value inserted: empty, not the id of the insert before
+    assertEquals(0, stmt.executeUpdate("INSERT INTO insert_ids (x) SELECT 1 WHERE 1 = 0", id));
+    assertFalse(id.hasValue);
+    assertEquals(5, stmt.executeUpdate("UPDATE insert_ids SET s = s", id));
+    assertFalse(id.hasValue);
+
+    PreparedStatement ps = conn.prepareStatement("INSERT INTO insert_ids (x) VALUES (?)");
+    scope(exit) ps.close();
+    stmt.executeUpdate("INSERT INTO insert_ids_other (x) VALUES (2)");
+    ps.setInt(1, 4);
+    assertEquals(1, ps.executeUpdate(id));
+    expectId(6, id); // the prepared statement's own insert, not an earlier one of the session
+    ps.setInt(1, 5);
+    assertEquals(1, ps.executeUpdate(id));
+    expectId(7, id);
+    ps.setInt(1, 6);
+    assertEquals(1, ps.executeUpdate()); // still usable without an id
+    ps.setInt(1, 7);
+    assertEquals(1, ps.executeUpdate(id));
+    expectId(9, id);
+    ps.setInt(1, 7); // a duplicate: the error, then the statement still works
+    assertThrown!SQLException(ps.executeUpdate(id));
+    ps.setInt(1, 8);
+    assertEquals(1, ps.executeUpdate(id));
+    expectId(11, id); // the failed insert used up identity value 10
+
+    PreparedStatement count = conn.prepareStatement("SELECT COUNT(*) FROM insert_ids WHERE x > ?");
+    scope(exit) count.close();
+    count.setInt(1, 0);
+    ResultSet rs = count.executeQuery();
+    assertTrue(rs.next());
+    assertEquals(10, rs.getInt(1));
+    rs.close();
+    rs = stmt.executeQuery("SELECT s FROM insert_ids WHERE id IN (1, 5) ORDER BY id");
+    scope(exit) rs.close();
+    assertTrue(rs.next());
+    assertEquals("it's", rs.getString(1));
+    assertTrue(rs.next());
+    assertEquals("ab", rs.getString(1));
+}
+
+/++
 `setBytes` and `setUbytes` bind a `null` array as NULL and an empty one as an
 empty value, which reads back as not NULL (#239).
 

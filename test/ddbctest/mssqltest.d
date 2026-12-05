@@ -46,6 +46,13 @@ version (USE_MSSQL) {
             checkSqlServerTemporalText(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/210
+        public void testInsertId() {
+            import ddbc.test.common : checkSqlServerInsertId;
+
+            checkSqlServerInsertId(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/220
         public void testPodsRanges() {
             import ddbc.test.common : checkPodsRanges;

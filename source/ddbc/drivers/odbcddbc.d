@@ -723,6 +723,24 @@ version (USE_ODBC)
         +/
         bool transactionLost;
 
+        private int sqlServer = -1; // isSqlServer: -1 until asked
+
+        /// Whether the DBMS is SQL Server (its SQL_DBMS_NAME), which an insert id needs (#210). Call with the
+        /// lock held.
+        bool isSqlServer()
+        {
+            if (sqlServer < 0)
+            {
+                char[64] name;
+                SQLSMALLINT length = 0;
+                checkdbc!SQLGetInfo(conn, SQL_DBMS_NAME, name.ptr, cast(SQLSMALLINT) name.length, &length);
+                // the length is that of the whole name, also when the buffer cut it
+                const n = length < 0 ? 0 : length < name.length ? length : name.length - 1;
+                sqlServer = name[0 .. n] == "Microsoft SQL Server";
+            }
+            return sqlServer == 1;
+        }
+
         /// Called with the lock held after a statement call failed on `stmt`.
         void noteFailure(SQLHSTMT stmt)
         {
@@ -1241,37 +1259,41 @@ version (USE_ODBC)
             }
         }
 
+        /++
+        Runs `query` and gives `SCOPE_IDENTITY()` of it as a `long` in `insertId`, or an empty Variant when it
+        inserted no identity value. SQL Server only: other databases throw SQLFeatureNotSupportedException
+        before anything runs. The query runs in one `sp_executesql` call with the select of the id (#210), so
+        in a scope of its own: temp tables it creates are dropped and its SET options end when it returns, and
+        statements that must be alone in a batch (CREATE VIEW, ...) fail. It is meant for INSERT, UPDATE,
+        DELETE and MERGE.
+        +/
         override int executeUpdate(string query, out Variant insertId)
         {
+            import std.array : replace;
+
             checkClosed();
             lock();
             scope (exit)
                 unlock();
-            
+
             trace(query);
             conn.checkTransaction();
+            checkInsertIdSupported();
             applyTimeout();
 
             try
             {
-                int rowsAffected = executeUpdate(query);
-
-                checkstmt!SQLExecDirect(stmt,
-                        cast(SQLCHAR*) toStringz(`SELECT SCOPE_IDENTITY()`), SQL_NTS);
-                scope (exit)
-                    SQLFreeStmt(stmt, SQL_CLOSE); // its cursor, also if reading the id fails
-
-                bind();
-                fetch();
-                insertId = getColumn(1).readValueAsVariant();
-
-                return rowsAffected;
+                closeResultSet();
+                const batch = "EXEC sp_executesql N'" ~ (query ~ insertIdQuery).replace("'", "''") ~ "'";
+                void execute()
+                {
+                    checkstmt!SQLExecDirect(stmt, cast(SQLCHAR*) toStringz(batch), SQL_NTS);
+                }
+                return runWithInsertId(&execute, insertId);
             }
-            catch (SQLException e) // already names the query
-                throw e;
             catch (Exception e)
             {
-                throw odbcError(e, e.msg ~ " - while execution of query " ~ query);
+                throw odbcError(e, e.msg ~ " While executing query: '" ~ query ~ "'");
             }
         }
 
@@ -1333,8 +1355,11 @@ version (USE_ODBC)
          * on its own (the statement is back in its prepared or allocated state). msodbcsql runs the whole
          * batch before it returns that error, so nothing is lost there (checked); with a driver that
          * returns the error before running the rest, the later results may be lost.
+         *
+         * `onResult`, if given, is called for each later result that is read without an error; its failure
+         * counts as an error of that result.
          */
-        private void finishBatch(Exception error = null)
+        private void finishBatch(Exception error = null, scope void delegate() onResult = null)
         {
             enum maxErrorsInARow = 1000;
             scope (exit)
@@ -1350,6 +1375,18 @@ version (USE_ODBC)
                 if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO)
                 {
                     errorsInARow = 0;
+                    if (onResult !is null)
+                    {
+                        // a failure reading a result doesn't stop reading the others; the first error is thrown
+                        // (a later one is dropped, as for the statements' own errors)
+                        try
+                            onResult();
+                        catch (Exception e)
+                        {
+                            if (error is null)
+                                error = e;
+                        }
+                    }
                     continue;
                 }
                 if (ret != SQL_ERROR)
@@ -1383,6 +1420,79 @@ version (USE_ODBC)
                 throw new Exception(error.msg ~ "\nThen: " ~ callFailure, error.file, error.line, error);
             if (error !is null)
                 throw error;
+        }
+
+        /*
+         * Insert ids (#210) are SQL Server's SCOPE_IDENTITY(), selected in the same call as the statement:
+         * in a later call, or in a plain batch that inserts nothing, it gives the id of an earlier insert.
+         * A plain statement runs through sp_executesql, a prepared one through the driver's sp_prepexec or
+         * sp_execute; each runs it in a scope of its own.
+         */
+        enum insertIdColumn = "ddbc_insert_id";
+        enum insertIdQuery = "\nSELECT CAST(SCOPE_IDENTITY() AS bigint) AS " ~ insertIdColumn; // ditto
+
+        /// Throws SQLFeatureNotSupportedException unless the DBMS is SQL Server. Call with the lock held.
+        void checkInsertIdSupported()
+        {
+            bool supported;
+            try
+                supported = conn.isSqlServer();
+            catch (Exception e)
+                throw odbcError(e, "Reading the DBMS name failed: " ~ e.msg);
+            if (!supported)
+                throw new SQLFeatureNotSupportedException(
+                        "executeUpdate with an insert id needs SQL Server (SCOPE_IDENTITY())");
+        }
+
+        /*
+         * Runs `execute`, a statement followed by insertIdQuery, and reads all of its results (finishBatch).
+         * The row count is the first one the batch reports; the id is read from the result of insertIdQuery,
+         * which has the single column insertIdColumn, so results of the statement itself (an OUTPUT clause)
+         * are skipped. Call with the lock held.
+         */
+        int runWithInsertId(scope void delegate() execute, out Variant insertId)
+        {
+            ptrdiff_t rowsAffected = -1; // an SQLLEN
+            bool counted;
+            Variant id;
+            void onResult()
+            {
+                SQLSMALLINT columns = 0;
+                checkstmt!SQLNumResultCols(stmt, &columns);
+                if (columns == 0)
+                {
+                    if (!counted)
+                        checkstmt!SQLRowCount(stmt, &rowsAffected);
+                    counted = true;
+                    return;
+                }
+                if (columns != 1)
+                    return;
+                char[insertIdColumn.length + 2] name = 0;
+                SQLSMALLINT nameLength, type, digits, nullable;
+                // ColumnSize stays null, as in ColumnInfo
+                checkstmt!SQLDescribeCol(stmt, 1, cast(SQLCHAR*) name.ptr, cast(SQLSMALLINT) name.length,
+                        &nameLength, &type, null, &digits, &nullable);
+                if (fromStringz(name.ptr) != insertIdColumn)
+                    return;
+                if (checkstmt!SQLFetch(stmt) == SQL_NO_DATA)
+                    return;
+                long value;
+                ptrdiff_t indicator;
+                checkstmt!SQLGetData(stmt, 1, SQL_C_SBIGINT, &value, value.sizeof, &indicator);
+                id = indicator == SQL_NULL_DATA ? Variant() : Variant(value);
+            }
+
+            try
+            {
+                execute();
+                onResult();
+            }
+            catch (Exception e)
+                finishBatch(e); // throws e
+            finishBatch(null, &onResult);
+            insertId = id;
+            return cast(int) rowsAffected;
         }
 
     private:
@@ -1642,6 +1752,23 @@ version (USE_ODBC)
 
         Parameter[] params;
 
+        /// What `stmt` holds: `query`, or `query` with insertIdQuery (executeUpdate with an insert id, #210);
+        /// none after a failed SQLPrepare.
+        enum Prepared { none, query, withInsertId }
+        Prepared prepared = Prepared.query;
+
+        /// Prepares `query`, or `query` with insertIdQuery, unless `stmt` holds it. The bound parameters stay:
+        /// they belong to the handle. Call with the lock held.
+        void prepareAs(Prepared what)
+        {
+            if (prepared == what)
+                return;
+            prepared = Prepared.none;
+            checkstmt!SQLPrepare(stmt, cast(SQLCHAR*) toStringz(what == Prepared.withInsertId
+                    ? query ~ insertIdQuery : query), SQL_NTS);
+            prepared = what;
+        }
+
         this(ODBCConnection conn, string query)
         {
             super(conn);
@@ -1706,6 +1833,7 @@ version (USE_ODBC)
             try
             {
                 closeResultSet();
+                prepareAs(Prepared.query);
                 ptrdiff_t rowsAffected = 0; // an SQLLEN
                 try
                 {
@@ -1723,6 +1851,13 @@ version (USE_ODBC)
             }
         }
 
+        /++
+        Executes the statement and gives `SCOPE_IDENTITY()` of it as a `long` in `insertId`, or an empty
+        Variant when it inserted no identity value. SQL Server only: other databases throw
+        SQLFeatureNotSupportedException before anything runs. The statement is prepared again with the
+        select of the id appended (#210), and back without it by the next `executeUpdate()` or
+        `executeQuery()`: switching between them costs a prepare on the server each time.
+        +/
         override int executeUpdate(out Variant insertId)
         {
             checkClosed();
@@ -1732,30 +1867,18 @@ version (USE_ODBC)
             
             trace(stmt);
             conn.checkTransaction();
+            checkInsertIdSupported();
             applyTimeout();
 
             try
             {
                 closeResultSet();
-                ptrdiff_t rowsAffected = 0; // an SQLLEN
-                try
+                prepareAs(Prepared.withInsertId);
+                void execute()
                 {
                     checkstmt!SQLExecute(stmt);
-                    checkstmt!SQLRowCount(stmt, &rowsAffected);
                 }
-                catch (Exception e)
-                    finishBatch(e); // throws e
-                finishBatch();
-
-                checkstmt!SQLExecDirect(stmt,
-                        cast(SQLCHAR*) toStringz(`SELECT SCOPE_IDENTITY()`), SQL_NTS);
-                scope (exit)
-                    SQLFreeStmt(stmt, SQL_CLOSE); // its cursor, also if reading the id fails
-
-                bind();
-                fetch();
-                insertId = getColumn(1).value;
-                return cast(int) rowsAffected;
+                return runWithInsertId(&execute, insertId);
             }
             catch (Exception e)
             {
@@ -1777,6 +1900,7 @@ version (USE_ODBC)
             try
             {
                 closeResultSet();
+                prepareAs(Prepared.query);
                 checkstmt!SQLExecute(stmt);
                 bind();
                 resultSet = new ODBCResultSet(this);

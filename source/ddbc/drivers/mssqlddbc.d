@@ -890,7 +890,8 @@ version (USE_MSSQL)
             begin();
             scope (exit)
                 end();
-            const batch = sql ~ "\nSELECT CAST(SCOPE_IDENTITY() AS bigint)";
+            enum idColumn = "ddbc_insert_id";
+            const batch = sql ~ "\nSELECT CAST(SCOPE_IDENTITY() AS bigint) AS " ~ idColumn;
             int run()
             {
                 // in its own scope (sp_executesql): in a plain batch SCOPE_IDENTITY() gives the value of
@@ -901,7 +902,9 @@ version (USE_MSSQL)
                 translate({
                     do
                     {
-                        if (result.next())
+                        // only the select of the id: results of the statement itself (OUTPUT) are skipped (#210)
+                        const columns = result.columns;
+                        if (columns.length == 1 && columns[0].name == idColumn && result.next())
                             last = result.isNull(0) ? Variant() : Variant(result.getLong(0));
                     }
                     while (result.nextResult());
