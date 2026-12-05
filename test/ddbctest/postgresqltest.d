@@ -328,6 +328,32 @@ version(PostgresTests) {
             checkBytesNullAndEmpty(conn, "ddbc_bytes");
         }
 
+        /// `??` in a prepared statement is a literal `?`, for the JSONB operators `?`, `?|` and `?&` (#281).
+        @Test // https://github.com/buggins/ddbc/issues/281
+        public void testQuestionMarkEscape() {
+            // ?? is a literal ? in prepared statements: the JSONB operators ?, ?| and ?&
+            PreparedStatement ps = conn.prepareStatement(
+                    `SELECT '{"a":1}'::jsonb ?? 'a', '{"a":1}'::jsonb ??| array[?], '{"a":1}'::jsonb ??& array['a', ?], ? || '?'`);
+            scope(exit) ps.close();
+            ps.setString(1, "b");
+            ps.setString(2, "b");
+            ps.setString(3, "x");
+            ddbc.core.ResultSet rs = ps.executeQuery();
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            assertTrue(rs.getBoolean(1));
+            assertFalse(rs.getBoolean(2));
+            assertFalse(rs.getBoolean(3));
+            assertEquals("x?", rs.getString(4));
+            // also without parameters
+            PreparedStatement none = conn.prepareStatement(`SELECT '{"a":1}'::jsonb ?? 'a'`);
+            scope(exit) none.close();
+            ddbc.core.ResultSet rs2 = none.executeQuery();
+            scope(exit) rs2.close();
+            assertTrue(rs2.next());
+            assertTrue(rs2.getBoolean(1));
+        }
+
         /// A `?` after a literal that ends in a backslash is a parameter: in a standard literal a backslash is an
         /// ordinary character, in an escape string `E'...'` it escapes the next one (#234).
         @Test

@@ -417,6 +417,12 @@ as midnight UTC; `getDateTime`, `getDate` and `getTime` read a `timestamptz` in 
 Before ddbc 0.17 these conversions threw (#228). A value outside what the driver parses (`infinity`, BC dates, years
 beyond 9999) is kept as text: its timestamp getters throw an `SQLException`, the rest of the result reads.
 
+Prepared statements take `?` placeholders, turned into `$1`, `$2`, ... outside string literals, quoted identifiers,
+comments and dollar quotes. `??` stands for a literal `?`, for the JSONB operators `?`, `?|` and `?&`:
+`SELECT data ?? 'key' FROM t WHERE id = ?`. The native driver does the same. Up to ddbc 0.17.0, `??` in the libpq
+driver's prepared statements was two placeholders (#281). A plain `Statement` sends its SQL unchanged, so there the
+operators are written as they are.
+
 ### PostgreSQL (native)
 
 Use the `PGNATIVE` configuration (`"subConfigurations": { "ddbc": "PGNATIVE" }`): the PostgreSQL protocol in pure D
@@ -439,14 +445,14 @@ auto-commit off. `postgresql://` and `postgres://` URLs use the native driver wh
 compiled in; `pgnative://` URLs always do.
 
 Values arrive in binary and are read exactly: `numeric` with `getDecimal` (with its scale), integers, `float4`/`float8`,
-text types, `bytea`, `bool`, `date`, `time`, `timestamp` (as UTC through `getSysTime`), `timestamptz`; `getString`
-gives the server's text for every type (arrays, `json`, `uuid`, intervals, ...). Prepared statements take `?` (or `$1`)
-placeholders, values are sent for the types the server infers, and statements are parsed once (statement cache).
-`executeUpdate(sql, insertId)` gives the first value a statement returns (`INSERT ... RETURNING id`); `executeUpdate(sql)`
-without parameters may run several statements. With auto-commit off a transaction starts with the next statement;
-`setTransactionIsolation` applies to the following transactions; the catalog is the database. Result sets are
-forward-only and streamed. For COPY, LISTEN/NOTIFY, arrays and the other postgresql-native features, use
-`getNativeConnection()`.
+text types, `bytea`, `bool`, `date`, `time`, `timestamp` (as UTC through `getSysTime`), `timestamptz`; `getString` gives
+the server's text for every type (arrays, `json`, `uuid`, intervals, ...). Prepared statements take `?` (or `$1`)
+placeholders (`??` is a literal `?`, as for the libpq driver), values are sent for the types the server infers, and
+statements are parsed once (statement cache). `executeUpdate(sql, insertId)` gives the first value a statement returns
+(`INSERT ... RETURNING id`); `executeUpdate(sql)` without parameters may run several statements. With auto-commit off a
+transaction starts with the next statement; `setTransactionIsolation` applies to the following transactions; the catalog
+is the database. Result sets are forward-only and streamed. For COPY, LISTEN/NOTIFY, arrays and the other
+postgresql-native features, use `getNativeConnection()`.
 
 ### ClickHouse
 
