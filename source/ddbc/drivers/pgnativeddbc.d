@@ -64,8 +64,8 @@ version (USE_PGNATIVE)
     import PG = postgresql;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, unqualify, newStatementSerial,
-        QueryTimeoutProperty;
+    import ddbc.drivers.utils : connectFailure, connectorError, CurrentStatement, emptyNotNull, newStatementSerial,
+        QueryTimeoutProperty, unqualify;
 
     /// Translates postgresql-native errors into `SQLException`s.
     private T translate(T)(lazy T action, string context = null)
@@ -1459,7 +1459,7 @@ version (USE_PGNATIVE)
         override ubyte[] getUbytes(int columnIndex)
         {
             auto v = cell(columnIndex);
-            return lastIsNull ? null : translate(v.getBytes()).dup;
+            return lastIsNull ? null : emptyNotNull(translate(v.getBytes()).dup); // "" is not NULL (#239)
         }
 
         /// The text PostgreSQL prints for the value.

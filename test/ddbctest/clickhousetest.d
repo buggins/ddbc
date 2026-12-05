@@ -38,6 +38,18 @@ version(USE_CLICKHOUSE) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/239
+        public void testBytesNullAndEmpty() {
+            import ddbc.test.common : checkBytesNullAndEmpty;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            stmt.executeUpdate("CREATE TABLE ddbc_bytes (id Int32, b Nullable(String)) ENGINE = MergeTree ORDER BY id");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            checkBytesNullAndEmpty(conn, "ddbc_bytes");
+        }
+
         @Test
         public void testDecimalRoundTrip() {
             checkDecimalRoundTrip(conn, "ddbc_decimal", true,

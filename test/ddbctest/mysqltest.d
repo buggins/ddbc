@@ -30,6 +30,25 @@ version(USE_MYSQL) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/239
+        public void testBytesNullAndEmpty() {
+            import ddbc.test.common : checkBytesNullAndEmpty;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            stmt.executeUpdate("CREATE TABLE ddbc_bytes (id INT PRIMARY KEY, b VARBINARY(100))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            checkBytesNullAndEmpty(conn, "ddbc_bytes");
+            // text is no binary value: getUbytes refuses it (only binary columns may arrive as strings)
+            import std.exception : assertThrown;
+
+            ddbc.core.ResultSet rs = stmt.executeQuery("SELECT 'abc'");
+            scope(exit) rs.close();
+            assertTrue(rs.next());
+            assertThrown!SQLException(rs.getUbytes(1));
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;
