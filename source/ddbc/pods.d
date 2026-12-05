@@ -1223,7 +1223,7 @@ string quoteSqlString(Statement stmt, string value) {
 }
 
 /// SQL literal for a POD member value: NULL for a null `Nullable`, otherwise `text` as a quoted string.
-string podSqlLiteral(V)(Statement stmt, ref V value, lazy string text) {
+deprecated("pods binds parameters since ddbc 0.17 (#224): use bindPodValue") string podSqlLiteral(V)(Statement stmt, ref V value, lazy string text) {
     static if (__traits(compiles, value.isNull)) {
         if (value.isNull)
             return "NULL";
@@ -1232,35 +1232,120 @@ string podSqlLiteral(V)(Statement stmt, ref V value, lazy string text) {
 }
 
 /// Code for the SQL literal of member `m` of `o`.
-string podValueSQL(T)(string m) {
+deprecated("pods binds parameters since ddbc 0.17 (#224): use bindPodValue") string podValueSQL(T)(string m) {
   return `podSqlLiteral(stmt, o.` ~ m ~ `, ` ~ stringifyOMember!(T)(m) ~ `)`;
 }
 
-string addFieldValue(T)(string m) {
+deprecated("pods binds parameters since ddbc 0.17 (#224): use bindPodValue") string addFieldValue(T)(string m) {
   return `values ~= ` ~ podValueSQL!(T)(m) ~ `;`;
 }
 
+/++
+Binds `value`, a member of a POD, to parameter `index` of `ps` with the setter of its type, so every driver writes
+its own form (#224): a null `Nullable` (also `Nullable!(T, nullValue)`) as NULL, one with a value as that value. A null `string` binds as
+an empty string, as pods wrote it before (also into NOT NULL columns); other types (enums, ...) bind as their text
+(`to!string`), as before.
++/
+void bindPodValue(V)(PreparedStatement ps, int index, auto ref V value) {
+    alias U = Unqual!V;
+    // Nullable!T, Nullable!(T, nullValue) and other types with isNull and get
+    static if (__traits(compiles, value.isNull) && __traits(compiles, value.get)) {
+        if (value.isNull)
+            ps.setNull(index);
+        else
+            bindPodValue(ps, index, value.get);
+    } else static if (is(U == bool))
+        ps.setBoolean(index, value);
+    else static if (is(U == byte))
+        ps.setByte(index, value);
+    else static if (is(U == ubyte))
+        ps.setUbyte(index, value);
+    else static if (is(U == short))
+        ps.setShort(index, value);
+    else static if (is(U == ushort))
+        ps.setUshort(index, value);
+    else static if (is(U == int))
+        ps.setInt(index, value);
+    else static if (is(U == uint))
+        ps.setUint(index, value);
+    else static if (is(U == long))
+        ps.setLong(index, value);
+    else static if (is(U == ulong))
+        ps.setUlong(index, value);
+    else static if (is(U == float))
+        ps.setFloat(index, value);
+    else static if (is(U == double))
+        ps.setDouble(index, value);
+    else static if (is(U == string))
+        ps.setString(index, value !is null ? value : "");
+    else static if (is(U == SysTime))
+        ps.setSysTime(index, value);
+    else static if (is(U == DateTime))
+        ps.setDateTime(index, value);
+    else static if (is(U == Date))
+        ps.setDate(index, value);
+    else static if (is(U == TimeOfDay))
+        ps.setTime(index, value);
+    else static if (is(U == ubyte[]))
+        ps.setUbytes(index, value);
+    else static if (is(U == byte[]))
+        ps.setBytes(index, value);
+    else static if (is(U == Decimal))
+        ps.setDecimal(index, value);
+    else
+        ps.setString(index, to!string(value));
+}
+
+/// Prepares `sql` on the connection of `stmt`, with its query timeout.
+private PreparedStatement preparePodStatement(Statement stmt, string sql) {
+    Connection conn = stmt.getConnection();
+    if (conn is null)
+        throw new SQLException("pods needs the statement's connection, and getConnection() gave none");
+    PreparedStatement ps = conn.prepareStatement(sql);
+    scope(failure) ps.close();
+    ps.setQueryTimeout(stmt.getQueryTimeout());
+    return ps;
+}
+
+/++
+Inserts `o` (all public fields but `id`) and sets `o.id` to the generated id when the database returns one.
+
+The fields are bound as parameters of a prepared statement on `stmt`'s connection, with `stmt`'s query timeout
+(#224). `stmt.cancel()` doesn't reach it, and a result still open on `stmt` stays open: with drivers that allow one
+active result per connection (ODBC without MARS), close it first.
++/
 bool insert(T)(Statement stmt, ref T o) if (__traits(isPOD, T)) {
     auto insertSQL = generateInsertSQL!(T)();
-    string []values;
+    string[] marks;
     foreach(m; FieldNameTuple!T) {
       if (m != "id") {
         static if (__traits(compiles, (typeof(__traits(getMember, T, m))))){
           // skip non-public members
           static if (__traits(getProtection, __traits(getMember, T, m)) == "public") {
-            // pragma(msg,addFieldValue!(T)(m));
-            mixin(addFieldValue!(T)(m));
+            marks ~= "?";
           }
         }
       }
     }
-    insertSQL ~= "(" ~ join(values, ",") ~ ")";
+    insertSQL ~= "(" ~ join(marks, ",") ~ ")";
     if (stmt.getDialectType() == DialectType.PGSQL)
         insertSQL ~= " RETURNING id"; // Postgres reports generated keys only when asked for them
     else if (stmt.getDialectType() == DialectType.PLSQL)
         insertSQL ~= " RETURNING id INTO ?"; // Oracle returns values only into bind variables
+    PreparedStatement ps = preparePodStatement(stmt, insertSQL);
+    scope(exit) ps.close();
+    int index = 1;
+    foreach(m; FieldNameTuple!T) {
+      if (m != "id") {
+        static if (__traits(compiles, (typeof(__traits(getMember, T, m))))){
+          static if (__traits(getProtection, __traits(getMember, T, m)) == "public") {
+            bindPodValue(ps, index++, __traits(getMember, o, m));
+          }
+        }
+      }
+    }
     Variant insertId;
-    stmt.executeUpdate(insertSQL, insertId);
+    ps.executeUpdate(insertId);
     if (!insertId.hasValue) {
         warningf("The database did not return the generated id for %s", T.stringof);
         return true;
@@ -1303,7 +1388,7 @@ string generateUpdateSQL(T)() {
   return res;
 }
 
-string stringifyOMember(T)(string member) {
+deprecated("pods binds parameters since ddbc 0.17 (#224): use bindPodValue") string stringifyOMember(T)(string member) {
     // MySQL won't accept '0001-Jan-01 00:00:00'
     foreach(m; FieldNameTuple!T) {
 	if (m != member) continue;
@@ -1316,46 +1401,44 @@ string stringifyOMember(T)(string member) {
     return `to!string(o.` ~ member ~ `)`;
 }
 
-string addUpdateValue(T)(string m) {
+deprecated("pods binds parameters since ddbc 0.17 (#224): use bindPodValue") string addUpdateValue(T)(string m) {
   return `values ~= "` ~ m ~ `=" ~ ` ~ podValueSQL!(T)(m) ~ `;`;
 }
 
+/// Updates the row of `o.id` with all public fields of `o`, bound as parameters of a prepared statement, as in
+/// `insert` (#224).
 bool update(T)(Statement stmt, ref T o) if (__traits(isPOD, T)) {
     auto updateSQL = generateUpdateSQL!(T)();
-    string []values;
+    string[] assignments;
     foreach(m; FieldNameTuple!T) {
       if (m != "id") {
         static if (__traits(compiles, (typeof(__traits(getMember, T, m))))){
           // skip non-public members
           static if (__traits(getProtection, __traits(getMember, T, m)) == "public") {
-
-            // static if(typeof(__traits(getMember, T, m)) == function) {
-            //     pragma(msg, "Ignoring function: "~m~"()");
-            // }
-
-            // static if(is(__traits(getMember, T, m) == function)) {
-            //     pragma(msg, "Ignoring function: "~m~"()");
-            // } else {
-            //     pragma(msg, addUpdateValue!(T)(m));
-            //     //mixin(addUpdateValue!(T)(m));
-            // }
-
-            static if (__traits(getOverloads, T, m).length > 0) {
-                // even if the struct/class doesn't have and override (such as opAssign) the compiler
-                // can potentially add one. See: https://dlang.org/library/std/traits/has_elaborate_assign.html
-                pragma(msg, "Ignoring 'override "~m~"()'");
-            } else {
-                pragma(msg, addUpdateValue!(T)(m));
-                mixin(addUpdateValue!(T)(m));
-            }
+            // even if the struct/class doesn't have and override (such as opAssign) the compiler
+            // can potentially add one. See: https://dlang.org/library/std/traits/has_elaborate_assign.html
+            static if (__traits(getOverloads, T, m).length == 0)
+                assignments ~= m ~ "=?";
           }
         }
       }
     }
-    updateSQL ~= join(values, ",");
-    updateSQL ~= mixin(`" WHERE id="~ to!string(o.id) ~ ";"`);
-    Variant updateId;
-    stmt.executeUpdate(updateSQL, updateId);
+    updateSQL ~= join(assignments, ",") ~ " WHERE id=?";
+    PreparedStatement ps = preparePodStatement(stmt, updateSQL);
+    scope(exit) ps.close();
+    int index = 1;
+    foreach(m; FieldNameTuple!T) {
+      if (m != "id") {
+        static if (__traits(compiles, (typeof(__traits(getMember, T, m))))){
+          static if (__traits(getProtection, __traits(getMember, T, m)) == "public") {
+            static if (__traits(getOverloads, T, m).length == 0)
+                bindPodValue(ps, index++, __traits(getMember, o, m));
+          }
+        }
+      }
+    }
+    bindPodValue(ps, index, o.id);
+    ps.executeUpdate();
     return true;
 }
 
@@ -1365,11 +1448,14 @@ string generateDeleteSQL(T)() {
   return res;
 }
 
+/// Deletes the row of `o.id`, bound as a parameter of a prepared statement, as in `insert` (#224).
 bool remove(T)(Statement stmt, ref T o) if (__traits(isPOD, T)) {
   auto deleteSQL = generateDeleteSQL!(T)();
-  deleteSQL ~= mixin(`" WHERE id="~ to!string(o.id) ~ ";"`);
-  Variant deleteId;
-  stmt.executeUpdate(deleteSQL, deleteId);
+  deleteSQL ~= " WHERE id=?";
+  PreparedStatement ps = preparePodStatement(stmt, deleteSQL); // the id bound, as in update (#224)
+  scope(exit) ps.close();
+  bindPodValue(ps, 1, o.id);
+  ps.executeUpdate();
   return true;
 }
 

@@ -116,6 +116,18 @@ class SQLiteTest : DdbcTestFixture {
         checkBytesNullAndEmpty(conn, "ddbc_bytes");
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/224
+    public void testPodsBindValues() {
+        import ddbc.test.common : checkPodsBindValues;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+        stmt.executeUpdate("CREATE TABLE pod_times (id INTEGER PRIMARY KEY, name VARCHAR(50) NOT NULL, created DATETIME, born DATE, seen DATETIME, due DATE, n INT, lvl INT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+        checkPodsBindValues(conn);
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/238
     public void testQualifiedVariants() {
         import ddbc.test.common : checkQualifiedVariants;

@@ -85,6 +85,18 @@ version (USE_MSSQL) {
             checkBytesNullAndEmpty(conn, "ddbc_bytes");
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/224
+        public void testPodsBindValues() {
+            import ddbc.test.common : checkPodsBindValues;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            stmt.executeUpdate("CREATE TABLE pod_times (id INT IDENTITY(1, 1) PRIMARY KEY, name NVARCHAR(50) NOT NULL, created DATETIME2(0), born DATE, seen DATETIME2(0) NULL, due DATE NULL, n INT NULL, lvl INT NULL)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            checkPodsBindValues(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

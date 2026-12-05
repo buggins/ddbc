@@ -276,6 +276,117 @@ void checkSqlServerInsertId(Connection conn) {
     assertEquals("ab", rs.getString(1));
 }
 
+/// A POD for checkPodsBindValues; its name is the table's.
+struct pod_times {
+    import std.datetime : Date, DateTime;
+    import std.typecons : Nullable;
+
+    long id;
+    string name;
+    DateTime created;
+    Date born;
+    Nullable!DateTime seen;
+    Nullable!Date due;
+    Nullable!int n;
+    Nullable!(int, -1) lvl;
+}
+
+/++
+pods `insert` and `update` bind the members as parameters, so the database stores what the typed setters write,
+also for dates, times and `Nullable` members (#224).
+
+Params:
+    conn = the connection.
+    emptyStringIsNull = the database stores an empty string as NULL (Oracle).
+
+The caller creates table `pod_times` with a generated `id`, `name` (string, NOT NULL), `created` (date-time),
+`born` (date), `seen` (date-time), `due` (date), `n` and `lvl` (integer).
++/
+void checkPodsBindValues(Connection conn, bool emptyStringIsNull = false) {
+    import std.conv : to;
+    import std.datetime : Date, DateTime;
+    import ddbc.core : PreparedStatement, ResultSet;
+    import ddbc.pods : get, insert, update;
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    pod_times o;
+    o.name = `O'Brien \ "quoted"`;
+    o.created = DateTime(2019, 9, 15, 15, 18, 51);
+    o.born = Date(2019, 9, 15);
+    o.seen = DateTime(2020, 1, 2, 3, 4, 5);
+    o.due = Date(2020, 1, 2);
+    o.n = 5;
+    o.lvl = 3;
+    assertTrue(stmt.insert(o));
+    assertTrue(o.id > 0);
+
+    // the same values through the typed setters: stored the same way
+    PreparedStatement ps = conn.prepareStatement(
+            "INSERT INTO pod_times (name, created, born, seen, due, n) VALUES (?, ?, ?, ?, ?, ?)");
+    scope(exit) ps.close();
+    ps.setString(1, "reference");
+    ps.setDateTime(2, o.created);
+    ps.setDate(3, o.born);
+    ps.setDateTime(4, o.seen.get);
+    ps.setDate(5, o.due.get);
+    ps.setInt(6, 5);
+    assertEquals(1, ps.executeUpdate());
+    {
+        ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM pod_times a, pod_times b WHERE a.id = "
+                ~ to!string(o.id) ~ " AND b.name = 'reference' AND a.created = b.created AND a.born = b.born "
+                ~ "AND a.seen = b.seen AND a.due = b.due AND a.n = b.n");
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertEquals(1, rs.getInt(1));
+    }
+
+    pod_times r = stmt.get!pod_times(o.id);
+    assertEquals(o.name, r.name);
+    assertEquals(o.created, r.created);
+    assertEquals(o.born, r.born);
+    assertEquals(o.seen.get, r.seen.get);
+    assertEquals(o.due.get, r.due.get);
+    assertEquals(5, r.n.get);
+    {
+        // (pods' get reads only Nullable!T, so through SQL)
+        ResultSet rs = stmt.executeQuery("SELECT lvl FROM pod_times WHERE id = " ~ to!string(o.id));
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertEquals(3, rs.getInt(1));
+    }
+
+    // NULLs from null Nullables
+    o.name = "it's updated";
+    o.seen.nullify();
+    o.due.nullify();
+    o.n.nullify();
+    o.lvl.nullify();
+    o.created = DateTime(2021, 12, 31, 23, 59, 58);
+    assertTrue(stmt.update(o));
+    r = stmt.get!pod_times(o.id);
+    assertEquals("it's updated", r.name);
+    assertEquals(o.created, r.created);
+    assertTrue(r.seen.isNull && r.due.isNull && r.n.isNull);
+    {
+        ResultSet rs = stmt.executeQuery("SELECT lvl FROM pod_times WHERE id = " ~ to!string(o.id));
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertTrue(rs.isNull(1)); // a null Nullable!(int, -1) is NULL
+    }
+
+    // a null string is written as an empty one, as before
+    if (!emptyStringIsNull) {
+        o.name = null;
+        assertTrue(stmt.update(o));
+        ResultSet rs = stmt.executeQuery("SELECT name FROM pod_times WHERE id = " ~ to!string(o.id));
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertEquals("", rs.getString(1));
+        assertFalse(rs.wasNull());
+    }
+}
+
 /++
 `setBytes` and `setUbytes` bind a `null` array as NULL and an empty one as an
 empty value, which reads back as not NULL (#239).
