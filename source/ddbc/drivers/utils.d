@@ -100,6 +100,24 @@ unittest {
 }
 
 /++
+`a`, or a zero-length slice that is not null when `a` is a null array. An empty
+value read from the database must not look like a NULL to the setters, which
+bind a null array as NULL (#239); in D, `"".dup` and `new T[0]` are null arrays.
++/
+T[] emptyNotNull(T)(T[] a) {
+    return a !is null ? a : (new T[1])[0 .. 0];
+}
+
+///
+@safe pure nothrow unittest {
+    ubyte[] none;
+    assert(emptyNotNull(none) !is null && emptyNotNull(none).length == 0);
+    assert(emptyNotNull("".dup) !is null);
+    string s = "abc";
+    assert(emptyNotNull(s) is s);
+}
+
+/++
 Replaces a `const` or `immutable` value in `v` by a mutable copy, so that a
 driver's `setVariant` recognizes it with `peek!T`, `convertsTo!T` or
 `type == typeid(T)` (#238): `std.variant` doesn't, e.g.

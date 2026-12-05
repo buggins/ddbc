@@ -206,6 +206,31 @@ version(PostgresTests) {
             }
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/239
+        public void testBytesNullAndEmpty() {
+            import ddbc.test.common : checkBytesNullAndEmpty;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            // an empty string is not NULL
+            {
+                ddbc.core.ResultSet rs = stmt.executeQuery("SELECT '', CAST(NULL AS TEXT)");
+                scope(exit) rs.close();
+                assertTrue(rs.next());
+                const empty = rs.getString(1);
+                assertTrue(empty !is null && empty.length == 0); // not a null string, which setString binds as NULL
+                assertFalse(rs.wasNull());
+                assertFalse(rs.isNull(1));
+                assertTrue(rs.isNull(2));
+                rs.getString(2);
+                assertTrue(rs.wasNull());
+            }
+            stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            stmt.executeUpdate("CREATE TABLE ddbc_bytes (id INT PRIMARY KEY, b BYTEA)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+            checkBytesNullAndEmpty(conn, "ddbc_bytes");
+        }
+
         /// A `?` after a literal that ends in a backslash is a parameter: in a standard literal a backslash is an
         /// ordinary character, in an escape string `E'...'` it escapes the next one (#234).
         @Test

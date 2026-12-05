@@ -42,7 +42,7 @@ import std.variant;
 import core.sync.mutex;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : QueryTimeoutProperty, unqualify;
+import ddbc.drivers.utils : emptyNotNull, QueryTimeoutProperty, unqualify;
 
 version(USE_MYSQL) {
     pragma(msg, "DDBC will use MySQL driver");
@@ -695,7 +695,8 @@ public:
 		try {
             conn.applyQueryTimeout(queryTimeoutSeconds, queryString); // #247
 	        results = query(conn.getConnection(), queryString);
-    	    resultSet = new MySQLResultSet(this, results, createMetadata(conn.getConnection().resultFieldDescriptions));
+    	    resultSet = new MySQLResultSet(this, results, createMetadata(conn.getConnection().resultFieldDescriptions),
+    	            conn.getConnection().resultFieldDescriptions);
 	        conn.statementRan(); // after the rows are read (the result set reads them all)
         	return resultSet;
 		} catch (Exception e) {
@@ -861,7 +862,7 @@ public:
         try {
             conn.applyQueryTimeout(queryTimeoutSeconds, statement.sql); // #247
             results = query(conn.getConnection(), statement);
-            resultSet = new MySQLResultSet(this, results, getMetaData());
+            resultSet = new MySQLResultSet(this, results, getMetaData(), statement.preparedFieldDescriptions);
             conn.statementRan(); // after the rows are read (the result set reads them all)
             return resultSet;
         } catch (Exception e) {
@@ -1154,6 +1155,22 @@ class MySQLResultSet : ResultSetImpl {
     private int[string] columnMap;
     private bool lastIsNull;
     private int columnCount = 0;
+    // the columns with the binary character set (VARBINARY, BINARY, BLOB), which mysql-native may deliver as strings
+    private bool[] binaryColumns;
+
+    private static bool[] binaryColumnsOf(FieldDescription[] fields) {
+        bool[] res = new bool[fields.length];
+        foreach (i, field; fields)
+            res[i] = field.charSet == 63; // binary
+        return res;
+    }
+
+    // a string value of a binary column, or an empty string (#239)
+    private bool bytesFromString(int columnIndex, ref Variant v) {
+        if (!v.convertsTo!(string))
+            return false;
+        return (columnIndex <= binaryColumns.length && binaryColumns[columnIndex - 1]) || v.get!(string).length == 0;
+    }
 
     private Variant getValue(int columnIndex) {
 		checkClosed();
@@ -1181,10 +1198,11 @@ public:
         stmt.unlock();
     }
 
-    this(MySQLStatement stmt, ResultRange results, ResultSetMetaData metadata) {
+    this(MySQLStatement stmt, ResultRange results, ResultSetMetaData metadata, FieldDescription[] fields = null) {
         this.stmt = stmt;
         this.rows = results.array;
         this.metadata = metadata;
+        this.binaryColumns = binaryColumnsOf(fields);
         try {
             this.closed = false;
             this.rowCount = cast(ulong)this.rows.length;
@@ -1412,6 +1430,8 @@ public:
         if (v.convertsTo!(byte[])) {
             return v.get!(byte[]);
         }
+        if (bytesFromString(columnIndex, v)) // VARBINARY values arrive as strings (#239)
+            return emptyNotNull(cast(byte[]) v.get!(string).dup);
         throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ ": '" ~ v.toString() ~ "' to byte[]");
     }
 	override ubyte[] getUbytes(int columnIndex) {
@@ -1424,6 +1444,8 @@ public:
 		if (v.convertsTo!(ubyte[])) {
 			return v.get!(ubyte[]);
 		}
+		if (bytesFromString(columnIndex, v)) // VARBINARY values arrive as strings (#239)
+			return emptyNotNull(cast(ubyte[]) v.get!(string).dup);
 		throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ ": '" ~ v.toString() ~ "' to ubyte[]");
 	}
 	override string getString(int columnIndex) {
