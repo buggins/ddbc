@@ -77,12 +77,23 @@ class SQLiteTest : DdbcTestFixture {
         // setVariant with a SysTime writes the same form, not its toString
         PreparedStatement viaVariant = conn.prepareStatement("SELECT ?");
         scope(exit) viaVariant.close();
-        SysTime mutable = local; // (a const one needs #238's unqualified: PR #284)
-        viaVariant.setVariant(1, Variant(mutable));
+        viaVariant.setVariant(1, Variant(local)); // a const SysTime (#238)
         ddbc.core.ResultSet v = viaVariant.executeQuery();
         scope(exit) v.close();
         assertTrue(v.next());
         assertEquals("2019-09-15 13:18:51.2500000Z", v.getString(1));
+    }
+
+    @Test // https://github.com/buggins/ddbc/issues/238
+    public void testQualifiedVariants() {
+        import ddbc.test.common : checkQualifiedVariants;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+        stmt.executeUpdate("CREATE TABLE ddbc_qualified (id INTEGER, n INTEGER, d DATE, dt DATETIME, s TEXT, b BLOB)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_qualified");
+        checkQualifiedVariants(conn, "ddbc_qualified");
     }
 
     /// Statement.cancel() and the query timeout (#247).
