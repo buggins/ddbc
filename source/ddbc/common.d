@@ -1145,6 +1145,7 @@ version (unittest) {
 		void cancel() { }
 		void setQueryTimeout(int seconds) { }
 		int getQueryTimeout() { return 0; }
+		Connection getConnection() { return null; }
 		DialectType getDialectType() { return driver.dialect; }
 	}
 }

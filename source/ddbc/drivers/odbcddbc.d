@@ -1215,7 +1215,10 @@ version (USE_ODBC)
                 // SQL_NEED_DATA
                 // SQL_NO_DATA_FOUND
                 closeResultSet(); // a statement has one result at a time, as in JDBC
-                checkstmt!SQLExecDirect(stmt, cast(SQLCHAR*) toStringz(query), SQL_NTS);
+                try
+                    checkstmt!SQLExecDirect(stmt, cast(SQLCHAR*) toStringz(query), SQL_NTS);
+                catch (Exception e)
+                    finishBatch(e); // throws e, after the rest of the batch ran, as in executeUpdate (#213)
                 bind();
                 resultSet = new ODBCResultSet(this);
                 return resultSet;
@@ -1326,23 +1329,43 @@ version (USE_ODBC)
             }
         }
 
-        private void closeResultSet()
+        /*
+         * Closes the current result set, if any. When its rows weren't read to the end, the remaining results
+         * of the batch are read (finishBatch), so that the rest of the batch runs and its errors are seen
+         * (#213); the first one is thrown when `report` is set (ResultSet.close), else logged: before another
+         * execution and in Statement.close the result is abandoned (the native driver ignores them there too).
+         */
+        private void closeResultSet(bool report = false)
         {
-            if (resultSet !is null)
+            auto rs = resultSet;
+            resultSet = null;
+            if (rs !is null)
             {
-                resultSet.onStatementClosed();
-                resultSet = null;
+                rs.onStatementClosed();
+                if (!rs.afterLast)
+                {
+                    try
+                        finishBatch();
+                    catch (Exception e)
+                    {
+                        if (report)
+                            throw e;
+                        warning("A statement of the batch of an abandoned result failed: " ~ e.msg);
+                    }
+                    return;
+                }
             }
-            // close the cursor, so the statement can run another query even if not all rows were read;
-            // also one without a ResultSet (executeUpdate of SQL that returns rows, an exception after
-            // executing). It does nothing when no cursor is open.
+            // close the cursor, so the statement can run another query; also one without a ResultSet
+            // (executeUpdate of SQL that returns rows, an exception after executing). It does nothing when
+            // no cursor is open.
             SQLFreeStmt(stmt, SQL_CLOSE);
         }
 
         /*
-         * After executeUpdate: reads the remaining results of a batch, then closes the cursor. All of them
-         * are read, also after an error (SQL Server runs the rest of a batch after most errors), so that an
-         * error of a later statement is reported, and no result stays pending: that would keep a connection
+         * After executeUpdate, and at the end of a result (#213): reads the remaining results of a batch, then
+         * closes the cursor. All of them are read, also after an error (SQL Server runs the rest of a batch
+         * after most errors), so that an error of a later statement is reported, and no result stays pending:
+         * that would keep a connection
          * without MARS busy, and with some drivers discarding results could cancel statements not yet run.
          * Then the first error is thrown: `error` (the execute call's, if it failed), else the first one of
          * a later statement, with the message of a later call failure (a lost connection) added.
@@ -1525,20 +1548,14 @@ version (USE_ODBC)
             return cols[nr - 1];
         }
 
+        /// Reads the next row of the result; false at its end, where the caller reads the rest of the batch
+        /// (finishBatch, #213).
         bool fetch()
         {
-            bool hasData = checkstmt!SQLFetch(stmt) != SQL_NO_DATA;
-
-            if (hasData)
-            {
-                this.cols.each!(c => c.read());
-            }
-            else
-            {
-                SQLFreeStmt(stmt, SQL_CLOSE);
-            }
-
-            return hasData;
+            if (checkstmt!SQLFetch(stmt) == SQL_NO_DATA)
+                return false;
+            this.cols.each!(c => c.read());
+            return true;
         }
 
         class ColumnInfo
@@ -1901,7 +1918,10 @@ version (USE_ODBC)
             {
                 closeResultSet();
                 prepareAs(Prepared.query);
-                checkstmt!SQLExecute(stmt);
+                try
+                    checkstmt!SQLExecute(stmt);
+                catch (Exception e)
+                    finishBatch(e); // throws e, after the rest of the batch ran, as in executeUpdate (#213)
                 bind();
                 resultSet = new ODBCResultSet(this);
                 return resultSet;
@@ -2216,7 +2236,7 @@ version (USE_ODBC)
 
         bool _hasRows;
         bool _isLastRow;
-        bool afterLast; // next() returned false: the cursor is closed (ODBCStatement.fetch)
+        bool afterLast; // next() reached the end: the rest of the batch was read, the cursor closed (finishBatch)
 
         ODBCStatement.ColumnInfo[string] colsByName;
 
@@ -2306,11 +2326,17 @@ version (USE_ODBC)
                 unlock();
             if (closed)
                 return;
+            closed = true;
             // a safety check: an older result is already closed (closeResultSet), and must not close the
             // current one
             if (stmt.resultSet is this)
-                stmt.closeResultSet();
-            closed = true;
+            {
+                // before the end of the rows: reads the rest of the batch and throws its first error (#213)
+                try
+                    stmt.closeResultSet(true);
+                catch (Exception e)
+                    throw odbcError(e, e.msg);
+            }
         }
 
         override bool first()
@@ -2354,11 +2380,29 @@ version (USE_ODBC)
 
             if (afterLast)
                 return false;
-            if (!stmt.fetch())
+            try
             {
-                afterLast = true;
-                return false;
+                bool more;
+                try
+                    more = stmt.fetch();
+                catch (Exception e)
+                {
+                    // an error in the rows ends them: the rest of the batch is read, and this error thrown
+                    // (once: neither another next() nor close() reads the cursor again)
+                    afterLast = true;
+                    stmt.finishBatch(e); // throws e
+                }
+                if (!more)
+                {
+                    // the end of the rows: the remaining results of the batch are read, and the first error of
+                    // its later statements is thrown here (#213)
+                    afterLast = true;
+                    stmt.finishBatch();
+                    return false;
+                }
             }
+            catch (Exception e)
+                throw odbcError(e, e.msg);
 
             currentRowIndex++;
             return true;

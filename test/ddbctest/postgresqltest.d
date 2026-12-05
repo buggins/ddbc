@@ -70,6 +70,18 @@ version(PostgresTests) {
             checkNullVariants(conn, "ddbc_nulls");
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/224
+        public void testPodsBindValues() {
+            import ddbc.test.common : checkPodsBindValues;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            stmt.executeUpdate("CREATE TABLE pod_times (id SERIAL PRIMARY KEY, name VARCHAR(50) NOT NULL, created TIMESTAMP, born DATE, seen TIMESTAMP, due DATE, n INT, lvl INT)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            checkPodsBindValues(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

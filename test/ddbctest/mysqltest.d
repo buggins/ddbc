@@ -94,6 +94,18 @@ version(USE_MYSQL) {
             assertEquals(2, rs.getInt(1));
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/224
+        public void testPodsBindValues() {
+            import ddbc.test.common : checkPodsBindValues;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            stmt.executeUpdate("CREATE TABLE pod_times (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, created DATETIME, born DATE, seen DATETIME NULL, due DATE NULL, n INT NULL, lvl INT NULL)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            checkPodsBindValues(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

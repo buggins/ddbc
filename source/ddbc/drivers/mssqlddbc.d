@@ -706,7 +706,8 @@ version (USE_MSSQL)
                 return;
             if (activeResultSet !is null)
             {
-                // the user is gone: drop the unread rows instead of reading them into memory
+                // the user is gone: read the rest of the response, discarding the unread rows (bufferRemaining
+                // would keep them in memory)
                 lock();
                 scope (exit)
                     unlock();
@@ -1442,29 +1443,39 @@ version (USE_MSSQL)
             }
         }
 
-        /// Called when the statement closes this result set: reads the rest of the response.
-        void release()
+        /// Called when the statement closes this result set, and by `close()`: reads the rest of the response.
+        /// An error of the rest of the batch is thrown when `report` is set (`close()`, #213), else ignored: the
+        /// statement abandons the result.
+        void release(bool report = false)
         {
             if (closed)
                 return;
             closed = true;
+            Exception failed;
             if (!exhausted)
             {
                 try
                 {
-                    result.close(); // reads the rest of the response: the rest of the batch runs
+                    translate(result.close()); // reads the rest of the response: the rest of the batch runs
                     stmt.conn.statementSucceeded(); // it may have committed (#241)
                 }
                 catch (Exception e)
                 {
-                    stmt.conn.statementFailed(e); // the result is abandoned anyway; the error may end the transaction
+                    stmt.conn.statementFailed(e); // the error may end the transaction
+                    failed = e;
                 }
                 exhausted = true;
             }
             if (stmt.conn.activeResultSet is this)
                 stmt.conn.resultSetDone();
+            // an error met by reading ahead (isLast, or another statement buffering the rows), which the reader
+            // hasn't reached: next() would throw it at the end of the rows
+            if (failed is null && failure !is null && !afterLast)
+                failed = failure;
             buffered = null;
             current = null;
+            if (report && failed !is null)
+                throw failed;
         }
 
         override ResultSetMetaData getMetaData()
@@ -1482,9 +1493,10 @@ version (USE_MSSQL)
             conn.lock();
             scope (exit)
                 conn.unlock();
-            release();
-            if (stmt.resultSet is this)
-                stmt.resultSet = null;
+            scope (exit)
+                if (stmt.resultSet is this)
+                    stmt.resultSet = null;
+            release(true); // before the end of the rows: throws the first error of the rest of the batch (#213)
         }
 
         override bool next()

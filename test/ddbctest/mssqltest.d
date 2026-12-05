@@ -53,6 +53,13 @@ version (USE_MSSQL) {
             checkSqlServerInsertId(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/213
+        public void testQueryBatchErrors() {
+            import ddbc.test.common : checkSqlServerQueryBatchErrors;
+
+            checkSqlServerQueryBatchErrors(conn);
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/220
         public void testPodsRanges() {
             import ddbc.test.common : checkPodsRanges;
@@ -95,6 +102,18 @@ version (USE_MSSQL) {
             stmt.executeUpdate("CREATE TABLE ddbc_nulls (id INT, n BIGINT, s NVARCHAR(20))");
             scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_nulls");
             checkNullVariants(conn, "ddbc_nulls");
+        }
+
+        @Test // https://github.com/buggins/ddbc/issues/224
+        public void testPodsBindValues() {
+            import ddbc.test.common : checkPodsBindValues;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            stmt.executeUpdate("CREATE TABLE pod_times (id INT IDENTITY(1, 1) PRIMARY KEY, name NVARCHAR(50) NOT NULL, created DATETIME2(0), born DATE, seen DATETIME2(0) NULL, due DATE NULL, n INT NULL, lvl INT NULL)");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pod_times");
+            checkPodsBindValues(conn);
         }
 
         @Test // https://github.com/buggins/ddbc/issues/238

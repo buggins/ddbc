@@ -223,6 +223,17 @@ User u = stmt.get!User(3);
 returned an entity read from no row (a default one on SQLite). A range's `empty` can be called more than once
 without skipping a row, and closing a result set twice does nothing in every driver (#220).
 
+`insert(stmt, o)` and `update(stmt, o)` bind the members as parameters of a prepared statement on the statement's
+connection (with its query timeout), using each member type's setter, so the database stores what `setDateTime`,
+`setDate`, `setSysTime`, ... write; a null `Nullable` binds NULL, and a null `string` an empty string, as before.
+`remove(stmt, o)` binds the id too. `stmt.cancel()` doesn't reach these statements (the query timeout applies), and a
+result still open on `stmt` stays open: with drivers that allow one active result per connection (ODBC without
+MARS), close it first. For this, `Statement` got `getConnection()`, as in JDBC: a class outside ddbc that
+implements `Statement` (a wrapper, a test double) must add it.
+Before ddbc 0.17 they built SQL literals: dates and times in Phobos' text forms (`2019-Sep-15 15:18:51` for
+`Nullable!DateTime` and `SysTime`, which MySQL and Oracle refuse; a `T` between date and time for `DateTime`, which
+SQLite then stored differently from `setDateTime`), booleans as `'true'`/`'false'` (#224).
+
 ### Errors
 
 Every driver throws `SQLException`, with the client library's exception chained as `next`. `getSQLState()` gives the
@@ -365,7 +376,6 @@ isn't kept: `getDateTime`, `getDate` and `getTime` read the UTC clock time (#225
 wrote a `T` and the value's offset (none for local time, which read back as UTC), and `setVariant` its `toString`
 form (`2019-Sep-15 15:18:51Z`; without a zone for local time, which still reads as local time). The getters read
 all of these, any number of fraction digits, a space before an offset, and years outside 0000-9999.
-The SQL literals that `ddbc.pods` builds still write a `T` between the date and the time (#224).
 
 ### MySQL
 
@@ -469,6 +479,12 @@ Prepared statements use `sp_prepexec`/`sp_execute`; `executeUpdate(sql, insertId
 auto-commit off is `SET IMPLICIT_TRANSACTIONS ON`. Result sets are forward-only and streamed. For bulk inserts and
 other features, use `getNativeConnection()`.
 
+`executeQuery` of a batch (`SELECT ...; INSERT ...`) gives the first result set; the errors of the batch come when its
+response ends: at the end of `next()`, or from `ResultSet.close()`, which reads the rest of the response (the rest of
+the batch runs, and an early close costs the time to read the unread rows). Since ddbc 0.17 `close()` throws such an
+error (#213); when the statement runs another query, or the statement or connection is closed, the rest is read as
+well, but the error is ignored.
+
 ### Microsoft SQL Server (via ODBC)
 
 ```
@@ -497,6 +513,13 @@ its SET options end with it, and statements that must be alone in a batch (CREAT
 statement is prepared again, on the server, whenever it switches between `executeUpdate(insertId)` and the other
 execute methods. Before ddbc 0.17 the id was empty, text, or the id of an earlier insert, and a prepared statement
 failed when executed again (#210).
+
+`executeQuery` of a batch (`SELECT ...; INSERT ...`) gives the first result set; the errors of the later statements
+are thrown at the end of `next()`, or by `ResultSet.close()` before the end. Both read the rest of the batch, as the
+native driver does, so the batch runs to its end and an early close costs the time to read the unread rows; when the
+statement runs another query, or the statement or connection is closed, the rest is read too, but errors are only
+logged. An error of the first statement is thrown by `executeQuery`; with SQL Server's driver, after the rest of the
+batch ran. Before ddbc 0.17 the remaining results were discarded, with their errors (#213).
 
 ### Oracle (native)
 
