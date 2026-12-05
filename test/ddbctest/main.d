@@ -84,6 +84,18 @@ class SQLiteTest : DdbcTestFixture {
         assertEquals("2019-09-15 13:18:51.2500000Z", v.getString(1));
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/239
+    public void testBytesNullAndEmpty() {
+        import ddbc.test.common : checkBytesNullAndEmpty;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+        stmt.executeUpdate("CREATE TABLE ddbc_bytes (id INTEGER PRIMARY KEY, b BLOB)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_bytes");
+        checkBytesNullAndEmpty(conn, "ddbc_bytes");
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/238
     public void testQualifiedVariants() {
         import ddbc.test.common : checkQualifiedVariants;
