@@ -161,6 +161,62 @@ void checkPodsRanges(Connection conn) {
 }
 
 /++
+`setVariant` binds `const` and `immutable` values as their unqualified types
+(#238): integers, `Date`, `DateTime`, strings and byte arrays, read back with the typed getters.
+
+Params:
+    conn = the connection.
+    table = a table with columns `id` (integer), `n` (64-bit integer), `d` (date),
+        `dt` (date and time), `s` (string) and `b` (binary), created by the caller.
++/
+void checkQualifiedVariants(Connection conn, string table) {
+    import std.datetime : Date, DateTime;
+    import std.variant : Variant;
+    import ddbc.core : PreparedStatement, ResultSet;
+
+    const long number = -42;
+    immutable date = Date(2019, 9, 15);
+    const dateTime = DateTime(2019, 9, 15, 15, 18, 51);
+    const(char)[] text = "qualified"; // (a const(string) is a plain string inside a Variant)
+    immutable(ubyte)[] bytes = [0x41, 0x42];
+    Variant[] qualified = [Variant(number), Variant(date), Variant(dateTime), Variant(text), Variant(bytes)];
+    Variant[] plain = [Variant(-42L), Variant(Date(2019, 9, 15)), Variant(DateTime(2019, 9, 15, 15, 18, 51)),
+        Variant("qualified"), Variant(cast(ubyte[]) [0x41, 0x42])];
+
+    // row 1 with qualified values, row 2 with the same values unqualified: both must be stored alike
+    PreparedStatement insert = conn.prepareStatement("INSERT INTO " ~ table ~ " (id, n, d, dt, s, b) VALUES (?, ?, ?, ?, ?, ?)");
+    scope(exit) insert.close();
+    foreach (id, values; [qualified, plain]) {
+        insert.setVariant(1, id == 0 ? Variant(cast(immutable) 1) : Variant(2));
+        foreach (i, v; values)
+            insert.setVariant(cast(int) i + 2, v);
+        assertEquals(1, insert.executeUpdate());
+    }
+    // either set of values as query parameters finds both rows
+    PreparedStatement count = conn.prepareStatement("SELECT COUNT(*) FROM " ~ table ~ " WHERE n = ? AND d = ? AND dt = ? AND s = ? AND b = ?");
+    scope(exit) count.close();
+    foreach (name, values; ["qualified": qualified, "plain": plain]) {
+        foreach (i, v; values)
+            count.setVariant(cast(int) i + 1, v);
+        ResultSet rs = count.executeQuery();
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertEquals(2L, rs.getLong(1), name ~ " parameters: the rows were stored differently");
+    }
+    // and the typed getters read the qualified row back
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    ResultSet rs = stmt.executeQuery("SELECT n, d, dt, s FROM " ~ table ~ " WHERE id = 1");
+    scope(exit) rs.close();
+    assertTrue(rs.next());
+    assertEquals(number, rs.getLong(1));
+    assertEquals(date, rs.getDate(2));
+    assertEquals(cast(DateTime) dateTime, rs.getDateTime(3));
+    assertEquals("qualified", rs.getString(4));
+    // (the bytes are compared by the count above: getUbytes on MySQL and ODBC binary columns is #239)
+}
+
+/++
 Round trip of exact decimals through `setDecimal`/`setVariant` and `getDecimal`,
 for the decimal tests of each database. The table must have the columns
 `id` (integer), `amount` and `missing` (both nullable decimals with scale 4),

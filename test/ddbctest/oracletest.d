@@ -68,6 +68,17 @@ version (USE_ORACLE) {
             checkPodsRanges(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/238
+        public void testQualifiedVariants() {
+            import ddbc.test.common : checkQualifiedVariants;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate(recreateTable("ddbc_qualified", "id NUMBER, n NUMBER(19), d DATE, dt TIMESTAMP, s VARCHAR2(20), b RAW(20)"));
+            scope(exit) stmt.executeUpdate(dropTable("ddbc_qualified"));
+            checkQualifiedVariants(conn, "ddbc_qualified");
+        }
+
         /// An error while the rest of a result set is read for the next statement doesn't leave the connection
         /// locked (#242): another thread can still use it.
         @Test
