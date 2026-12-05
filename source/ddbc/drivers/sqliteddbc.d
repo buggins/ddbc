@@ -27,6 +27,7 @@ version(USE_SQLITE) {
     import std.algorithm;
     import std.conv;
     import std.datetime : Date, DateTime, TimeOfDay;
+    import core.time : dur, Duration;
     import std.datetime.date;
     import std.datetime.systime : SysTime;
     import std.datetime.timezone : UTC;
@@ -119,50 +120,202 @@ version(USE_SQLITE) {
     //     }
     // }
 
-    /// Converts from a selection of the standard SQLite time formats into a SysTime object.
-    // Should have similar features to 'DateTime fromResultSet(string)' but handling TZ as well
-    //
-    // SQLite can store dates and times as TEXT, REAL, or INTEGER values:
-    //
-    //  TEXT as ISO8601 strings ("YYYY-MM-DD HH:MM:SS.SSS").
-    //  REAL as Julian day numbers, the number of days since noon in Greenwich on November 24, 4714 B.C. according to the proleptic Gregorian calendar.
-    //  INTEGER as Unix Time, the number of seconds since 1970-01-01 00:00:00 UTC.
-    //
-    // Presume time is being kept as TEXT and try to parse it:
-    //  YYYY-MM-DD HH:MM:SS
-    //  YYYY-MM-DD HH:MM:SS.SSS
-    //  YYYY-MM-DDTHH:MM:SS
-    //  YYYY-MM-DDTHH:MM:SS.SSS
-    //  YYYY-MM-DD HH:MM:SS
-    //  YYYYMMDDHHMMSS
-    private SysTime parseSysTime(S)(in S sqliteString) @safe
-        if (isSomeString!S) {
-        //
-        try {
-            import std.regex : match;
-            if(match(sqliteString, r"\d{4}-\D{3}-\d{2}.*")) {
-                return SysTime.fromSimpleString(sqliteString);
-            } else if(match(sqliteString, r".*[\+|\-]\d{1,2}:\d{1,2}|.*Z")) {
-                // the extended form by a '-' in its date (after a year's sign), not by any '-': an offset has
-                // one too (#201)
-                import std.string : indexOfAny, strip;
-                const text = sqliteString.strip; // the Phobos parsers allow surrounding whitespace
-                immutable sep = text.indexOfAny("T ");
-                if (sep > 0 && text[1 .. sep].canFind('-')) {
-                    // SQLite writes a space between the date and the time; Phobos wants a 'T'
-                    if (text[sep] == ' ')
-                        return SysTime.fromISOExtString(text[0 .. sep] ~ "T" ~ text[sep + 1 .. $]);
-                    return SysTime.fromISOExtString(text);
-                }
-                return SysTime.fromISOString(text);
-            } else {
-                return SysTime(fromResultSet(sqliteString), UTC());
-            }
-        } catch (ConvException) {
-            // Let the exception fall to the throw statement below
+    /// SQLite date and time text, parsed by its structure (#225): an optional date, an optional time of day
+    /// with any number of fraction digits, an optional `Z` or `±HH:MM` offset (a space before it allowed).
+    private struct SqliteTimestamp {
+        bool hasDate, hasTime, hasOffset;
+        bool simpleDate; // YYYY-MMM-DD: Phobos' simple form, local time without an offset
+        bool basicDate; // YYYYMMDD
+        Date date;
+        TimeOfDay time;
+        Duration fraction;
+        Duration offset;
+
+        /// The point in time. Text without an offset is UTC (as ddbc writes it), except Phobos' simple form,
+        /// which `setVariant` wrote for a local `SysTime` before ddbc 0.17: local time, as it always read.
+        SysTime toSysTime() const @safe {
+            import std.datetime.timezone : LocalTime, SimpleTimeZone;
+
+            const dt = DateTime(hasDate ? date : Date(), hasTime ? time : TimeOfDay());
+            if (!hasOffset && simpleDate)
+                return SysTime(dt, fraction, LocalTime());
+            if (!hasOffset || offset == Duration.zero)
+                return SysTime(dt, fraction, UTC());
+            return SysTime(dt, fraction, new immutable SimpleTimeZone(offset));
         }
-        throw new DateTimeException(format("Unknown SQLite DATETIME string: %s", sqliteString));
+
+        /// The date and time as written, whatever the offset (#201); the fraction is dropped.
+        DateTime written() const @safe pure nothrow {
+            return DateTime(hasDate ? date : Date(), hasTime ? time : TimeOfDay());
+        }
     }
+
+    /// Parses `text` as `[date][( |T)time][fraction][ ][Z|±HH:MM]`. Dates: `YYYY-MM-DD` (with a sign or more
+    /// year digits, as `toISOExtString` writes years outside 0000-9999), `YYYY-MMM-DD` (Phobos' simple form),
+    /// `YYYYMMDD` (how ddbc wrote dates before 0.15; with a sign and more year digits as `toISOString` writes
+    /// them); times: `HH:MM[:SS]`, `HHMMSS` (before 0.14.2, alone or
+    /// after `YYYYMMDDT`). Surrounding whitespace is allowed.
+    ///
+    /// `basicTime`: whether `HHMMSS` alone is a time of day (only `getTime` reads that form; to the other
+    /// getters six digits are no date).
+    ///
+    /// Throws: `DateTimeException` for anything else.
+    private SqliteTimestamp parseSqliteTimestamp(S)(in S input, bool basicTime = false) @safe
+        if (isSomeString!S) {
+        import std.ascii : isAlpha, isDigit;
+        import std.string : strip;
+
+        const s = to!string(input).strip;
+        SqliteTimestamp r;
+        size_t i;
+        bool digitsAt(size_t from, size_t count) {
+            if (from + count > s.length)
+                return false;
+            foreach (c; s[from .. from + count])
+                if (!isDigit(c))
+                    return false;
+            return true;
+        }
+        void fail() {
+            throw new DateTimeException("Unknown SQLite date/time text: " ~ s);
+        }
+
+        // the date
+        size_t yearEnd = (s.length && (s[0] == '+' || s[0] == '-')) ? 1 : 0;
+        const yearStart = yearEnd;
+        while (yearEnd < s.length && isDigit(s[yearEnd]))
+            yearEnd++;
+        const yearDigits = yearEnd - yearStart;
+        if (yearDigits >= 4 && yearEnd + 6 <= s.length && s[yearEnd] == '-' && digitsAt(yearEnd + 1, 2)
+                && s[yearEnd + 3] == '-' && digitsAt(yearEnd + 4, 2)) {
+            r.date = Date.fromISOExtString(s[0 .. yearEnd + 6]); // [±]YYYY-MM-DD
+            r.hasDate = true;
+            i = yearEnd + 6;
+        } else if (yearStart == 0 && yearDigits == 4 && s.length >= 11 && s[4] == '-' && isAlpha(s[5])
+                && isAlpha(s[6]) && isAlpha(s[7]) && s[8] == '-' && digitsAt(9, 2)) {
+            r.date = Date.fromSimpleString(s[0 .. 11]); // YYYY-MMM-DD
+            r.hasDate = r.simpleDate = true;
+            i = 11;
+        } else if ((yearDigits == 8 || (yearStart == 1 && yearDigits > 8))
+                && (yearEnd == s.length || s[yearEnd] == 'T')) {
+            r.date = Date.fromISOString(s[0 .. yearEnd]); // YYYYMMDD, or with a sign and more year digits
+            r.hasDate = r.basicDate = true;
+            i = yearEnd;
+        }
+        bool timeFollows = i == 0; // a time of day alone, or after a date and its separator
+        if (r.hasDate && i < s.length && (s[i] == ' ' || s[i] == 'T') && i + 1 < s.length && isDigit(s[i + 1])) {
+            i++; // the separator before the time
+            timeFollows = true;
+        }
+        // the time of day
+        if (i < s.length && isDigit(s[i]) && timeFollows) {
+            bool seconds = true;
+            if (digitsAt(i, 2) && i + 5 <= s.length && s[i + 2] == ':' && digitsAt(i + 3, 2)) {
+                int second;
+                const hour = to!int(s[i .. i + 2]), minute = to!int(s[i + 3 .. i + 5]);
+                i += 5;
+                seconds = i + 3 <= s.length && s[i] == ':' && digitsAt(i + 1, 2);
+                if (seconds) {
+                    second = to!int(s[i + 1 .. i + 3]);
+                    i += 3;
+                }
+                r.time = TimeOfDay(hour, minute, second);
+            } else if (digitsAt(i, 6) && (i + 6 == s.length || !isDigit(s[i + 6]))
+                    && (r.basicDate || (!r.hasDate && basicTime))) {
+                r.time = TimeOfDay.fromISOString(s[i .. i + 6]); // HHMMSS
+                i += 6;
+            } else
+                fail();
+            r.hasTime = true;
+            if (seconds && i + 1 < s.length && s[i] == '.' && isDigit(s[i + 1])) {
+                i++;
+                long hnsecs;
+                int digits;
+                for (; i < s.length && isDigit(s[i]); i++) {
+                    if (digits < 7) { // SysTime's resolution: 100 ns
+                        hnsecs = hnsecs * 10 + (s[i] - '0');
+                        digits++;
+                    }
+                }
+                for (; digits < 7; digits++)
+                    hnsecs *= 10;
+                r.fraction = dur!"hnsecs"(hnsecs);
+            }
+        }
+        // the offset
+        if (r.hasDate || r.hasTime) {
+            size_t j = i;
+            if (j < s.length && s[j] == ' ')
+                j++;
+            if (j + 1 == s.length && s[j] == 'Z') {
+                r.hasOffset = true;
+                i = j + 1;
+            } else if (j < s.length && (s[j] == '+' || s[j] == '-') && digitsAt(j + 1, 2)) {
+                const sign = s[j] == '-' ? -1 : 1;
+                const hours = to!int(s[j + 1 .. j + 3]);
+                int minutes;
+                size_t k = j + 3;
+                if (k + 3 <= s.length && s[k] == ':' && digitsAt(k + 1, 2)) {
+                    minutes = to!int(s[k + 1 .. k + 3]);
+                    k += 3;
+                } else if (digitsAt(k, 2)) {
+                    minutes = to!int(s[k .. k + 2]);
+                    k += 2;
+                }
+                if (hours > 23 || minutes > 59)
+                    fail();
+                r.offset = sign * (dur!"hours"(hours) + dur!"minutes"(minutes));
+                r.hasOffset = true;
+                i = k;
+            }
+        }
+        if (i != s.length || !(r.hasDate || r.hasTime))
+            fail();
+        return r;
+    }
+
+    private static unittest {
+        // the issue's forms (#225): a fraction of any length without a zone, a space before the offset, years
+        // outside 0000-9999
+        auto t = parseSqliteTimestamp("2019-09-15T15:18:51.25");
+        assert(t.toSysTime() == SysTime(DateTime(2019, 9, 15, 15, 18, 51), dur!"msecs"(250), UTC()));
+        t = parseSqliteTimestamp("2019-09-15 15:18:51.123456");
+        assert(t.toSysTime().fracSecs == dur!"usecs"(123_456));
+        assert(parseSqliteTimestamp("2019-09-15 15:18:51.5").written == DateTime(2019, 9, 15, 15, 18, 51));
+        t = parseSqliteTimestamp("2019-09-15 01:30:00 -05:00");
+        assert(t.toSysTime() == SysTime(DateTime(2019, 9, 15, 6, 30, 0), UTC()));
+        assert(t.written == DateTime(2019, 9, 15, 1, 30, 0));
+        assert(parseSqliteTimestamp("+10000-01-01").date == Date(10000, 1, 1));
+        assert(parseSqliteTimestamp("-0001-01-01 00:00:00").date == Date(-1, 1, 1));
+        assert(parseSqliteTimestamp("+10000-01-01 12:00:00.5Z").toSysTime()
+                == SysTime(DateTime(10000, 1, 1, 12, 0, 0), dur!"msecs"(500), UTC()));
+        // what older ddbc versions wrote
+        assert(parseSqliteTimestamp("20190915").date == Date(2019, 9, 15));
+        assert(parseSqliteTimestamp("20190915T151851").written == DateTime(2019, 9, 15, 15, 18, 51));
+        assert(parseSqliteTimestamp("151851", true).time == TimeOfDay(15, 18, 51));
+        // Phobos' simple form, offsets without a colon, a time of day alone
+        assert(parseSqliteTimestamp("2019-Sep-15 15:18:51.5Z").toSysTime().fracSecs == dur!"msecs"(500));
+        assert(parseSqliteTimestamp("2019-09-15T15:18:51+0130").offset == dur!"minutes"(90));
+        t = parseSqliteTimestamp("15:18");
+        assert(!t.hasDate && t.time == TimeOfDay(15, 18, 0));
+        // Phobos' simple form without an offset is local time, as it always read; the ISO forms are UTC
+        import std.datetime.timezone : LocalTime;
+        assert(parseSqliteTimestamp("2019-Sep-15 15:18:51").toSysTime()
+                == SysTime(DateTime(2019, 9, 15, 15, 18, 51), LocalTime()));
+        assert(parseSqliteTimestamp("2019-09-15 15:18:51").toSysTime()
+                == SysTime(DateTime(2019, 9, 15, 15, 18, 51), UTC()));
+        // anything else: no separator after the date, out-of-range offsets, HHMMSS after an extended date,
+        // a fraction without seconds
+        import std.exception : assertThrown;
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-15 15:18:51 junk"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-1515:18"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-15 10:00:00+99:99"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-15 10:00:00+02:75"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-15T151851"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("2019-09-15 15:18.5"));
+        assertThrown!DateTimeException(parseSqliteTimestamp("151851")); // HHMMSS alone: getTime only
+    }
+
 
     /// `YYYYMMDD`: how `setDate` wrote dates before ddbc 0.15 (#201). Only the date and timestamp getters read it,
     /// so `getTime` doesn't take such a date for midnight.
@@ -171,186 +324,54 @@ version(USE_SQLITE) {
         return s.length == 8 && s.representation.all!(c => c >= '0' && c <= '9');
     }
 
-    /// Whether the text starts with a date: `YYYY-MM-DD`, `YYYY-MMM-DD`, or `YYYYMMDDT` (how `setDateTime` wrote
-    /// timestamps before ddbc 0.15). A time of day alone doesn't.
-    private bool hasDatePart(S)(in S s) @safe pure nothrow @nogc
-        if (isSomeString!S) {
-        static bool digits(in S part) {
-            return part.representation.all!(c => c >= '0' && c <= '9');
-        }
-        if (s.length > 10 && digits(s[0 .. 4]) && s[4] == '-')
-            return true;
-        return s.length > 9 && digits(s[0 .. 8]) && s[8] == 'T';
-    }
-
-    /// Whether the text ends with `Z` or has a `±HH:MM` offset after its date part.
-    private bool hasOffset(S)(in S s) @safe pure nothrow @nogc
-        if (isSomeString!S) {
-        if (s.length > 0 && s[$ - 1] == 'Z')
-            return true;
-        // the date's own '-' are within the first 11 characters
-        return s.length > 11 && s[11 .. $].representation.any!(c => c == '+' || c == '-');
-    }
-
-    /// Whether the text is a date alone: `YYYY-MM-DD` or `YYYY-MMM-DD`.
-    private bool isDateOnly(S)(in S s) @safe pure nothrow @nogc
-        if (isSomeString!S) {
-        return (s.length == 10 && s[4] == '-' && s[7] == '-') || (s.length == 11 && s[4] == '-' && s[8] == '-');
-    }
-
-    /// The date and time as written (#201). A timestamp with an offset or `Z` keeps its own clock time: it isn't
-    /// converted to UTC or local time. Text without one is parsed without any time zone, so that no daylight
-    /// saving rule can move it.
-    private DateTime writtenDateTime(S)(in S s) @safe
-        if (isSomeString!S) {
-        if (hasDatePart(s) && hasOffset(s))
-            return cast(DateTime) parseSysTime(s);
-        return fromResultSet(s);
-    }
 
     private static unittest {
         assert(isLegacyDate("20190915"));
         assert(!isLegacyDate("15:18:51"));
-        assert(hasDatePart("2019-09-15 15:18:51"));
-        assert(hasDatePart("2019-Sep-15 15:18:51"));
-        assert(hasDatePart("20190915T151851"));
-        assert(hasDatePart("2019-09-15T15:18:51.500+02:00"));
-        assert(!hasDatePart("15:18"));
-        assert(!hasDatePart("15:18:51.500"));
-        assert(!hasDatePart("15:18:51+02:00"));
-        assert(!hasDatePart("2019-09-15")); // a plain date: getDate parses it directly
 
-        assert(hasOffset("2019-09-15T15:18:51Z"));
-        assert(hasOffset("2019-09-15T15:18:51.250-05:00"));
-        assert(hasOffset("20190915T151851+02:00"));
-        assert(!hasOffset("2019-09-15 15:18:51"));
-        assert(!hasOffset("2019-Sep-15 15:18:51.500"));
-        assert(isDateOnly("2019-09-15"));
-        assert(isDateOnly("2019-Sep-15"));
-        assert(!isDateOnly("15:18:51.5"));
-        assert(writtenDateTime("2019-09-15T23:30:00+02:00") == DateTime(2019, 9, 15, 23, 30, 0));
-        assert(writtenDateTime("2019-09-15 15:18:51") == DateTime(2019, 9, 15, 15, 18, 51));
-        assert(writtenDateTime("2019-09-15 15:18:51.12Z") == DateTime(2019, 9, 15, 15, 18, 51));
-        assert(writtenDateTime("2019-09-15 23:30:00+02:00") == DateTime(2019, 9, 15, 23, 30, 0));
-        assert(writtenDateTime("20190915T151851-05:00") == DateTime(2019, 9, 15, 15, 18, 51));
-        assert(parseSysTime("2019-09-15 23:30:00+02:00") == SysTime(DateTime(2019, 9, 15, 21, 30, 0), UTC()));
+        assert(parseSqliteTimestamp("2019-09-15T23:30:00+02:00").written == DateTime(2019, 9, 15, 23, 30, 0));
+        assert(parseSqliteTimestamp("2019-09-15 15:18:51").written == DateTime(2019, 9, 15, 15, 18, 51));
+        assert(parseSqliteTimestamp("2019-09-15 15:18:51.12Z").written == DateTime(2019, 9, 15, 15, 18, 51));
+        assert(parseSqliteTimestamp("2019-09-15 23:30:00+02:00").written == DateTime(2019, 9, 15, 23, 30, 0));
+        assert(parseSqliteTimestamp("20190915T151851-05:00").written == DateTime(2019, 9, 15, 15, 18, 51));
+        assert(parseSqliteTimestamp("2019-09-15 23:30:00+02:00").toSysTime() == SysTime(DateTime(2019, 9, 15, 21, 30, 0), UTC()));
         // years beyond 9999 and before 1, as setSysTime writes them
-        assert(parseSysTime("+10000-01-01T00:00:00Z") == SysTime(DateTime(10000, 1, 1), UTC()));
-        assert(parseSysTime("-0001-01-01T00:00:00Z") == SysTime(DateTime(-1, 1, 1), UTC()));
+        assert(parseSqliteTimestamp("+10000-01-01T00:00:00Z").toSysTime() == SysTime(DateTime(10000, 1, 1), UTC()));
+        assert(parseSqliteTimestamp("-0001-01-01T00:00:00Z").toSysTime() == SysTime(DateTime(-1, 1, 1), UTC()));
         // the basic form with a signed year (SysTime.toISOString; setSysTime doesn't write it)
-        assert(parseSysTime("+100000101T000000Z") == SysTime(DateTime(10000, 1, 1), UTC()));
+        assert(parseSqliteTimestamp("+100000101T000000Z").toSysTime() == SysTime(DateTime(10000, 1, 1), UTC()));
         // surrounding whitespace, which the Phobos parsers allow
-        assert(parseSysTime(" 2019-09-15T15:18:51Z") == SysTime(DateTime(2019, 9, 15, 15, 18, 51), UTC()));
-        assert(parseSysTime(" 2019-09-15 15:18:51Z ") == SysTime(DateTime(2019, 9, 15, 15, 18, 51), UTC()));
+        assert(parseSqliteTimestamp(" 2019-09-15T15:18:51Z").toSysTime() == SysTime(DateTime(2019, 9, 15, 15, 18, 51), UTC()));
+        assert(parseSqliteTimestamp(" 2019-09-15 15:18:51Z ").toSysTime() == SysTime(DateTime(2019, 9, 15, 15, 18, 51), UTC()));
 
         import std.exception : assertThrown;
-        assertThrown!DateTimeException(fromResultSet("20190915")); // not a time of day (#201)
     }
 
-    /// Converts from a selection of the standard SQLite time formats into a DateTime object.
-    private DateTime fromResultSet(S)(in S sqliteString) @safe
-        if (isSomeString!S) {
-
-        try {
-            switch (sqliteString.length) {
-                case 5:
-                    if (sqliteString[2] == ':') {
-                        // HH:MM
-                        int hours = cast(int) to!uint(sqliteString[0..2]);
-                        int minutes = cast(int) to!uint(sqliteString[3..5]);
-                        return DateTime(0, 1, 1, hours, minutes);
-                    }
-                    break;
-                case 8:
-                    if (sqliteString[2] == ':' && sqliteString[5] == ':') {
-                        // HH:MM:SS
-                        auto time = TimeOfDay.fromISOExtString(sqliteString);
-                        return DateTime(Date(), time);
-                    }
-                    break;
-                case 10:
-                    if (sqliteString[4] == '-' && sqliteString[7] == '-') {
-                        // YYYY-MM-DD
-                        auto date = Date.fromISOExtString(sqliteString);
-                        return DateTime(date, TimeOfDay());
-                    }
-                    break;
-                case 11:
-                    // YYYY-MMM-DD
-                    auto date = Date.fromSimpleString(sqliteString);
-                    return DateTime(date, TimeOfDay());
-                case 12:
-                    if (sqliteString[2] == ':' && sqliteString[5] == ':') {
-                        // HH:MM:SS.SSS
-                        auto time = TimeOfDay.fromISOExtString(sqliteString[0..8]); // chop the '.SSS' off
-                        return DateTime(Date(), time);
-                    }
-                    break;
-                case 15:
-                    // YYYYMMDDTHHMMSS
-                    return DateTime.fromISOString(sqliteString);
-                case 16:
-                     // YYYY-MM-DD HH:MM
-                     // YYYY-MM-DDTHH:MM
-
-                    auto date = Date.fromISOExtString(sqliteString[0..10]);
-
-                    int hours = cast(int) to!uint(sqliteString[11 .. 13]);
-                    int minutes = cast(int) to!uint(sqliteString[14 .. 16]);
-                    auto time = TimeOfDay(hours, minutes);
-                    return DateTime(date, time);
-                case 19:
-                case 23:
-                    // YYYY-MM-DD HH:MM:SS
-                    // YYYY-MM-DD HH:MM:SS.SSS
-                    // YYYY-MM-DDTHH:MM:SS
-                    // YYYY-MM-DDTHH:MM:SS.SSS
-                    if(sqliteString.length > 19) {
-                        warning(sqliteString ~ " will be converted to DateTime and lose the milliseconds. Consider using SysTime");
-                    }
-
-                    auto date = Date.fromISOExtString(sqliteString[0..10]);
-                    auto time = TimeOfDay.fromISOExtString(sqliteString[11..19]);
-                    return DateTime(date, time);
-                case 20:
-                    // YYYY-MMM-DD HH:MM:SS
-                    auto date = Date.fromSimpleString(sqliteString[0..11]);
-                    auto time = TimeOfDay.fromISOExtString(sqliteString[12..20]);
-                    return DateTime(date, time);
-                default:
-                    // Fall through to the throw statement below
-                    break;
-            }
-        } catch (ConvException) {
-            // Let the exception fall to the throw statement below
-        }
-        throw new DateTimeException(format("Unknown SQLite date string: %s", sqliteString));
-    }
 
     private static unittest {
-        DateTime hm = fromResultSet("15:18"); // HH:MM
-        DateTime hms = fromResultSet("15:18:51"); // HH:MM:SS
+        DateTime hm = parseSqliteTimestamp("15:18").written; // HH:MM
+        DateTime hms = parseSqliteTimestamp("15:18:51").written; // HH:MM:SS
 
-        DateTime hmss = fromResultSet("15:18:51.500"); // HH:MM:SS.SSS
+        DateTime hmss = parseSqliteTimestamp("15:18:51.500").written; // HH:MM:SS.SSS
         assert(hmss.toISOExtString() == "0001-01-01T15:18:51"); // it'll lose the precision and default to 0001-01-01
 
 
-        DateTime ymd = fromResultSet("2019-09-15"); // YYYY-MM-DD
-        fromResultSet("2019-Sep-15");
-        DateTime ymdhm = fromResultSet("2019-09-15 15:18"); // YYYY-MM-DD HH:MM
-        DateTime ymdthm = fromResultSet("2019-09-15T15:18"); // YYYY-MM-DDTHH:MM
+        DateTime ymd = parseSqliteTimestamp("2019-09-15").written; // YYYY-MM-DD
+        parseSqliteTimestamp("2019-Sep-15").written;
+        DateTime ymdhm = parseSqliteTimestamp("2019-09-15 15:18").written; // YYYY-MM-DD HH:MM
+        DateTime ymdthm = parseSqliteTimestamp("2019-09-15T15:18").written; // YYYY-MM-DDTHH:MM
 
-        DateTime nonstandard = fromResultSet("20190915T151851"); // YYYYMMDDTHHMMSS
+        DateTime nonstandard = parseSqliteTimestamp("20190915T151851").written; // YYYYMMDDTHHMMSS
 
-        DateTime ymdhms = fromResultSet("2019-09-15 15:18:51"); // YYYY-MM-DD HH:MM:SS
+        DateTime ymdhms = parseSqliteTimestamp("2019-09-15 15:18:51").written; // YYYY-MM-DD HH:MM:SS
 
-        DateTime ymdhmss = fromResultSet("2019-09-15 15:18:51.500"); // YYYY-MM-DD HH:MM:SS.SSS
+        DateTime ymdhmss = parseSqliteTimestamp("2019-09-15 15:18:51.500").written; // YYYY-MM-DD HH:MM:SS.SSS
         assert(ymdhmss.toISOExtString() == "2019-09-15T15:18:51"); // it'll lose the precision
 
-        DateTime ymdthms = fromResultSet("2019-09-15T15:18:51"); // YYYY-MM-DDTHH:MM:SS
-        fromResultSet("2019-Sep-15T15:18:51"); // YYYY-MMM-DDTHH:MM:SS
+        DateTime ymdthms = parseSqliteTimestamp("2019-09-15T15:18:51").written; // YYYY-MM-DDTHH:MM:SS
+        parseSqliteTimestamp("2019-Sep-15T15:18:51").written; // YYYY-MMM-DDTHH:MM:SS
 
-        DateTime ymdthmss = fromResultSet("2019-09-15T15:18:51.500"); // YYYY-MM-DDTHH:MM:SS.SSS
+        DateTime ymdthmss = parseSqliteTimestamp("2019-09-15T15:18:51.500").written; // YYYY-MM-DDTHH:MM:SS.SSS
         assert(ymdthmss.toISOExtString() == "2019-09-15T15:18:51"); // it'll lose the precision
 
         // todo. SQLite DATETIME values can also have timezone : [+-]HH:MM or Z (for UTC)
@@ -359,19 +380,19 @@ version(USE_SQLITE) {
         //      SysTime.fromISOExtString("2018-01-01T10:30:00Z");
         // see: https://github.com/buggins/ddbc/issues/62
 
-        SysTime nonstandardUtc = parseSysTime("20190915T151851Z"); // YYYYMMDDTHHMMSSZ
+        SysTime nonstandardUtc = parseSqliteTimestamp("20190915T151851Z").toSysTime(); // YYYYMMDDTHHMMSSZ
 
-        parseSysTime("2018-01-01T10:30:00Z");
-        parseSysTime("2010-Dec-30 00:00:00Z"); // values may come back from db in this format
+        parseSqliteTimestamp("2018-01-01T10:30:00Z").toSysTime();
+        parseSqliteTimestamp("2010-Dec-30 00:00:00Z").toSysTime(); // values may come back from db in this format
 
         // values may come back from db without tz
-        parseSysTime("2019-09-22 20:54:57");
-        //parseSysTime("2019-09-22T20:54");
+        parseSqliteTimestamp("2019-09-22 20:54:57").toSysTime();
+        //parseSqliteTimestamp("2019-09-22T20:54").toSysTime();
 
-        SysTime ymdthmssUtc = parseSysTime("2019-09-15T15:18:51.500Z"); // YYYY-MM-DDTHH:MM:SS.SSSZ
+        SysTime ymdthmssUtc = parseSqliteTimestamp("2019-09-15T15:18:51.500Z").toSysTime(); // YYYY-MM-DDTHH:MM:SS.SSSZ
         assert(ymdthmssUtc.toISOExtString() == "2019-09-15T15:18:51.5Z", ymdthmssUtc.toISOExtString());
 
-        SysTime ymdthmssUtcPlus2 = parseSysTime("2019-09-15T15:18:51.500+02:00"); // YYYY-MM-DDTHH:MM:SS.SSS+HH:MM
+        SysTime ymdthmssUtcPlus2 = parseSqliteTimestamp("2019-09-15T15:18:51.500+02:00").toSysTime(); // YYYY-MM-DDTHH:MM:SS.SSS+HH:MM
         assert(ymdthmssUtcPlus2.toISOExtString() == "2019-09-15T15:18:51.5+02:00", ymdthmssUtcPlus2.toISOExtString());
     }
 
@@ -1079,10 +1100,17 @@ version(USE_SQLITE) {
             paramIsSet[parameterIndex - 1] = true;
         }
 
+        /// Stored in UTC as `YYYY-MM-DD HH:MM:SS.fffffffZ` (the space form `setDateTime` writes, with a fraction
+        /// of 7 digits), so the same instant reads back, and values written by `setSysTime` compare and sort as
+        /// text among themselves (not with `setDateTime`'s); the value's own offset isn't kept, and the date and
+        /// time getters read the UTC clock time (#225). Before ddbc 0.17 a local time was written without its
+        /// offset.
         override void setSysTime(int parameterIndex, SysTime x) {
-            // ISO string is "20180101T103000-05:00"
-            // ISO Ext string is "2018-01-01T10:30:00-05:00"
-            setString(parameterIndex, x.toISOExtString());
+            import std.format : format;
+
+            const utc = cast(DateTime) x.toUTC();
+            setString(parameterIndex, format("%s %s.%07dZ", utc.date.toISOExtString(), utc.timeOfDay.toISOExtString(),
+                    x.fracSecs.total!"hnsecs"));
         }
 
         /// Stored as text `YYYY-MM-DD HH:MM:SS`, which SQLite's date and time functions understand, in the form
@@ -1117,6 +1145,8 @@ version(USE_SQLITE) {
                 setBytes(parameterIndex, x.get!(byte[]));
             else if (x.convertsTo!(ubyte[]))
                 setUbytes(parameterIndex, x.get!(ubyte[]));
+            else if (auto st = x.peek!SysTime)
+                setSysTime(parameterIndex, *st); // not its toString form (#225)
             else if (x.convertsTo!DateTime)
                 setDateTime(parameterIndex, x.get!DateTime);
             else if (x.convertsTo!Date)
@@ -1433,13 +1463,10 @@ version(USE_SQLITE) {
             immutable string s = getString(columnIndex);
             if (lastIsNull || s.length == 0)
                 return SysTime.init;
-            try {
-                if (isLegacyDate(s))
-                    return SysTime(DateTime(Date.fromISOString(s), TimeOfDay()), UTC());
-                return parseSysTime(s);
-            } catch (Exception e) {
+            try
+                return parseSqliteTimestamp(s).toSysTime(); // also YYYYMMDD, before ddbc 0.15 (#201, #225)
+            catch (Exception e)
                 throw new SQLException("Cannot convert '" ~ s ~ "' to SysTime");
-            }
         }
 
         /// NULL and empty text read as `DateTime.init` (#226).
@@ -1450,13 +1477,10 @@ version(USE_SQLITE) {
             string s = getString(columnIndex);
             if (lastIsNull || s.length == 0)
                 return DateTime.init;
-            try {
-                if (isLegacyDate(s))
-                    return DateTime(Date.fromISOString(s), TimeOfDay());
-                return writtenDateTime(s);
-            } catch (Exception e) {
+            try
+                return parseSqliteTimestamp(s).written; // also YYYYMMDD, before ddbc 0.15 (#201, #225)
+            catch (Exception e)
                 throw new SQLException("Cannot convert '" ~ s ~ "' to DateTime");
-            }
         }
         /// NULL and empty text read as `Date.init`.
         override Date getDate(int columnIndex) {
@@ -1467,24 +1491,15 @@ version(USE_SQLITE) {
             Date dt;
             if (lastIsNull || s.length == 0)
                 return dt;
-            try {
-                switch (s.length) {
-                    case 8:
-                        return Date.fromISOString(s); // YYYYMMDD: how setDate wrote dates before ddbc 0.15
-                    case 10:
-                        return Date.fromISOExtString(s); // YYYY-MM-DD
-                    case 11:
-                        return Date.fromSimpleString(s); // YYYY-MMM-DD
-                    default:
-                        // the date of a timestamp, as written (#201); a time of day alone has no date
-                        if (hasDatePart(s))
-                            return writtenDateTime(s).date;
-                        break;
-                }
-            } catch (Exception e) {
+            // the date of a date or timestamp, as written (#201, #225); a time of day alone has no date
+            SqliteTimestamp t;
+            try
+                t = parseSqliteTimestamp(s);
+            catch (Exception e)
                 throw new SQLException("Cannot convert string to Date - " ~ s);
-            }
-            throw new SQLException("Cannot convert string to Date - " ~ s);
+            if (!t.hasDate)
+                throw new SQLException("Cannot convert string to Date - " ~ s);
+            return t.date;
         }
         /// NULL and empty text read as `TimeOfDay.init`.
         override TimeOfDay getTime(int columnIndex) {
@@ -1495,17 +1510,15 @@ version(USE_SQLITE) {
             TimeOfDay dt;
             if (lastIsNull || s.length == 0)
                 return dt;
-            try {
-                // HHMMSS: how setTime wrote times before ddbc 0.14.2
-                if (s.length == 6 && s.representation.all!(c => c >= '0' && c <= '9'))
-                    return TimeOfDay.fromISOString(s);
-                // a date alone has no time of day, in the old form or the new one (#201)
-                if (isLegacyDate(s) || isDateOnly(s))
-                    throw new DateTimeException("not a time of day: " ~ s);
-                return writtenDateTime(s).timeOfDay;
-            } catch (Exception e) {
+            // the time of a time or timestamp, as written; a date alone has no time of day (#201, #225)
+            SqliteTimestamp t;
+            try
+                t = parseSqliteTimestamp(s, true); // also HHMMSS, how setTime wrote times before ddbc 0.14.2
+            catch (Exception e)
                 throw new SQLException("Cannot convert string to TimeOfDay - " ~ s);
-            }
+            if (!t.hasTime)
+                throw new SQLException("Cannot convert string to TimeOfDay - " ~ s);
+            return t.time;
         }
 
         override Variant getVariant(int columnIndex) {

@@ -4,6 +4,7 @@ import std.conv : to;
 import std.datetime : Date, DateTime, TimeOfDay;
 import std.datetime.systime : SysTime, Clock;
 import std.datetime.timezone : UTC;
+import core.time : dur;
 import std.format;
 import std.process: environment;
 import std.variant;
@@ -29,6 +30,58 @@ class SQLiteTest : DdbcTestFixture {
             "CREATE TABLE my_first_test (id INTEGER PRIMARY KEY, name VARCHAR(255) NOT NULL)",
             "DROP TABLE IF EXISTS my_first_test"
         );
+    }
+
+    /// Date and time text SQLite holds, read by its structure (#225); setSysTime stores UTC with Z.
+    @Test
+    public void testDateTimeText() {
+        import std.datetime.timezone : SimpleTimeZone;
+
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_times");
+        stmt.executeUpdate("CREATE TABLE ddbc_times (id INTEGER PRIMARY KEY, t TEXT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ddbc_times");
+        stmt.executeUpdate("INSERT INTO ddbc_times VALUES (1, '2019-09-15T15:18:51.25'), "
+                ~ "(2, '2019-09-15 01:30:00 -05:00'), (3, '+10000-01-01'), (4, '2019-09-15 15:18:51.123456'), "
+                ~ "(5, '-0001-01-01 12:00:00Z')");
+        ddbc.core.ResultSet rs = stmt.executeQuery("SELECT t FROM ddbc_times ORDER BY id");
+        scope(exit) rs.close();
+        assertTrue(rs.next()); // a fraction without a zone: UTC
+        assertEquals(SysTime(DateTime(2019, 9, 15, 15, 18, 51), dur!"msecs"(250), UTC()), rs.getSysTime(1));
+        assertEquals(DateTime(2019, 9, 15, 15, 18, 51), rs.getDateTime(1));
+        assertEquals(TimeOfDay(15, 18, 51), rs.getTime(1));
+        assertTrue(rs.next()); // a space before the offset
+        assertEquals(SysTime(DateTime(2019, 9, 15, 6, 30, 0), UTC()), rs.getSysTime(1));
+        assertEquals(DateTime(2019, 9, 15, 1, 30, 0), rs.getDateTime(1)); // as written
+        assertEquals(Date(2019, 9, 15), rs.getDate(1));
+        assertTrue(rs.next()); // a year beyond 9999
+        assertEquals(Date(10000, 1, 1), rs.getDate(1));
+        assertTrue(rs.next()); // six fraction digits
+        assertEquals(dur!"usecs"(123_456), rs.getSysTime(1).fracSecs);
+        assertTrue(rs.next()); // a year before 1
+        assertEquals(DateTime(-1, 1, 1, 12, 0, 0), rs.getDateTime(1));
+
+        // setSysTime: a local time with a fraction reads back as the same instant, stored in UTC with Z
+        const local = SysTime(DateTime(2019, 9, 15, 15, 18, 51), dur!"msecs"(250),
+                new immutable SimpleTimeZone(dur!"hours"(2)));
+        PreparedStatement insert = conn.prepareStatement("INSERT INTO ddbc_times VALUES (6, ?)");
+        scope(exit) insert.close();
+        insert.setSysTime(1, local);
+        assertEquals(1, insert.executeUpdate());
+        ddbc.core.ResultSet back = stmt.executeQuery("SELECT t FROM ddbc_times WHERE id = 6");
+        scope(exit) back.close();
+        assertTrue(back.next());
+        assertEquals("2019-09-15 13:18:51.2500000Z", back.getString(1));
+        assertEquals(local, back.getSysTime(1));
+        // setVariant with a SysTime writes the same form, not its toString
+        PreparedStatement viaVariant = conn.prepareStatement("SELECT ?");
+        scope(exit) viaVariant.close();
+        viaVariant.setVariant(1, Variant(local)); // a const SysTime (#238)
+        ddbc.core.ResultSet v = viaVariant.executeQuery();
+        scope(exit) v.close();
+        assertTrue(v.next());
+        assertEquals("2019-09-15 13:18:51.2500000Z", v.getString(1));
     }
 
     @Test // https://github.com/buggins/ddbc/issues/220
@@ -312,11 +365,11 @@ class SQLiteTest : DdbcTestFixture {
         assertEquals(DateTime(2019, 9, 15, 0, 0, 0), rs.getDateTime(1));
         assertThrown!SQLException(rs.getTime(1));
         // no offset: getDateTime and getTime never read it as local time, where a daylight saving gap (e.g.
-        // Europe/Lisbon at 01:00 on that day) would move it to 02:30. Such fractions aren't read yet, so this
-        // throws; once #225 reads them, expect 01:30 here. (getSysTime still reads this form as local time: #225.)
+        // Europe/Lisbon at 01:00 on that day) would move it to 02:30; getSysTime reads it as UTC (#225)
         assertTrue(rs.next());
-        assertThrown!SQLException(rs.getDateTime(1));
-        assertThrown!SQLException(rs.getTime(1));
+        assertEquals(DateTime(2019, 3, 31, 1, 30, 0), rs.getDateTime(1));
+        assertEquals(TimeOfDay(1, 30, 0), rs.getTime(1));
+        assertEquals(SysTime(DateTime(2019, 3, 31, 1, 30, 0), dur!"msecs"(500), UTC()), rs.getSysTime(1));
         // SQLite's form with a space before the time, and the old basic form, with an offset
         assertTrue(rs.next());
         assertEquals(DateTime(2019, 9, 15, 23, 30, 0), rs.getDateTime(1));

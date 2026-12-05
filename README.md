@@ -348,10 +348,14 @@ UPDATE t SET tm = substr(printf('%06d', tm), 1, 2) || ':' || substr(printf('%06d
     OR (typeof(tm) = 'text' AND tm GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]');
 ```
 
-`setSysTime` and the SQL literals that `ddbc.pods` builds still write a `T` between the date and the time, and
-`setVariant` with a `SysTime` writes its `toString` form (`2019-Sep-15 15:18:51Z` in UTC, with an offset for other
-zones, no zone for local time; fractions when there are any). So don't mix them with `setDateTime` in one column
-(#224 for pods, #225 for `setSysTime` and `setVariant`).
+`setSysTime` (and `setVariant` with a `SysTime`) writes the point in time in UTC: `YYYY-MM-DD HH:MM:SS.fffffffZ`,
+`setDateTime`'s form with a 7-digit fraction and `Z`. The same instant reads back, and values written this way
+compare and sort as text among themselves (not with `setDateTime`'s, because of the `Z`). The value's own offset
+isn't kept: `getDateTime`, `getDate` and `getTime` read the UTC clock time (#225). Before ddbc 0.17, `setSysTime`
+wrote a `T` and the value's offset (none for local time, which read back as UTC), and `setVariant` its `toString`
+form (`2019-Sep-15 15:18:51Z`; without a zone for local time, which still reads as local time). The getters read
+all of these, any number of fraction digits, a space before an offset, and years outside 0000-9999.
+The SQL literals that `ddbc.pods` builds still write a `T` between the date and the time (#224).
 
 ### MySQL
 
