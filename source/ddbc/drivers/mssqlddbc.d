@@ -61,7 +61,7 @@ version (USE_MSSQL)
     import mssql.params : rewritePlaceholders;
     import dbwire.exception : DbException;
     import dbwire.io.backend : IoLock, backendFor;
-    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, unqualify,
+    import ddbc.drivers.utils : cancelledError, connectFailure, connectorError, CurrentStatement, emptyNotNull, unqualify,
         newStatementSerial, QueryTimeoutProperty;
 
     /// Translates mssql-native errors into `SQLException`s.
@@ -1656,7 +1656,7 @@ version (USE_MSSQL)
         override ubyte[] getUbytes(int columnIndex)
         {
             const v = cell(columnIndex);
-            return lastIsNull ? null : v.getBytes();
+            return lastIsNull ? null : emptyNotNull(v.getBytes()); // an empty value is not NULL (#239)
         }
 
         override string getString(int columnIndex)

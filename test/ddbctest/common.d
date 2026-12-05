@@ -82,6 +82,61 @@ class DdbcTestFixture {
 }
 
 /++
+`setBytes` and `setUbytes` bind a `null` array as NULL and an empty one as an
+empty value, which reads back as not NULL (#239).
+
+Params:
+    conn = the connection.
+    table = a table with an integer column `id` and a nullable binary or string column `b`, created by the caller.
++/
+void checkBytesNullAndEmpty(Connection conn, string table) {
+    import std.conv : to;
+    import ddbc.core : PreparedStatement, ResultSet;
+
+    PreparedStatement insert = conn.prepareStatement("INSERT INTO " ~ table ~ " (id, b) VALUES (?, ?)");
+    scope(exit) insert.close();
+    void add(int id, void delegate() bind) {
+        insert.setInt(1, id);
+        bind();
+        assertEquals(1, insert.executeUpdate());
+    }
+    ubyte[] nullUbytes;
+    byte[] nullBytes;
+    // an empty array that is not null: `[]` and `new ubyte[0]` are null arrays in D
+    ubyte[] emptyUbytes = (new ubyte[1])[0 .. 0];
+    byte[] emptyBytes = (new byte[1])[0 .. 0];
+    add(1, { insert.setUbytes(2, nullUbytes); });
+    add(2, { insert.setUbytes(2, emptyUbytes); });
+    add(3, { insert.setBytes(2, nullBytes); });
+    add(4, { insert.setBytes(2, emptyBytes); });
+    add(5, { insert.setUbytes(2, cast(ubyte[]) [0x41, 0x42]); });
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    ResultSet rs = stmt.executeQuery("SELECT id, b FROM " ~ table ~ " ORDER BY id");
+    scope(exit) rs.close();
+    foreach (id; 1 .. 6) {
+        assertTrue(rs.next());
+        assertEquals(id, rs.getInt(1));
+        const value = rs.getUbytes(2);
+        const isNull = rs.wasNull();
+        const signed = rs.getBytes(2);
+        assertEquals(isNull, rs.wasNull());
+        assertTrue(cast(const(ubyte)[]) signed == value, "row " ~ to!string(id) ~ ": getBytes and getUbytes differ");
+        if (id == 1 || id == 3)
+            assertTrue(isNull, "row " ~ to!string(id) ~ ": a null array was not bound as NULL");
+        else if (id == 5)
+            assertTrue(!isNull && value == cast(ubyte[]) [0x41, 0x42], "row 5: the value differs");
+        else {
+            assertTrue(!isNull && value.length == 0, "row " ~ to!string(id) ~ ": an empty array was not bound as an empty value");
+            // read back as a non-null empty array, so that binding it again doesn't store a NULL
+            assertTrue(value !is null && signed !is null, "row " ~ to!string(id) ~ ": an empty value was read as a null array");
+        }
+    }
+    assertFalse(rs.next());
+}
+
+/++
 `setVariant` binds `const` and `immutable` values as their unqualified types
 (#238): integers, `Date`, `DateTime`, strings and byte arrays, read back with the typed getters.
 

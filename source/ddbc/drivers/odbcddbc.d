@@ -42,7 +42,7 @@ import core.sync.mutex;
 import std.traits;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : QueryTimeoutProperty, unqualify;
+import ddbc.drivers.utils : emptyNotNull, QueryTimeoutProperty, unqualify;
 
 version (USE_ODBC)
 {
@@ -1473,12 +1473,14 @@ version (USE_ODBC)
                     buf = new E[rest + terminator];
                 }
 
+                // an empty value is a non-null empty array or string, so that binding it again doesn't store a
+                // NULL (#239): `data` stays null when the driver gives no bytes (unixODBC 2.3.14)
                 static if (is(T == char[]))
-                    return Variant(data.idup);
+                    return Variant(emptyNotNull(data.idup));
                 else static if (is(T == wchar[]))
-                    return Variant(to!string(data)); // NCHAR/NVARCHAR as UTF-8 string
+                    return Variant(emptyNotNull(to!string(data))); // NCHAR/NVARCHAR as UTF-8 string
                 else
-                    return Variant(data);
+                    return Variant(emptyNotNull(data));
             }
 
             // DATETIMEOFFSET: a SysTime in a time zone with the value's offset
@@ -1873,14 +1875,22 @@ version (USE_ODBC)
             bindParam(parameterIndex, x);
         }
 
+        /// A `null` array is bound as NULL, an empty one as an empty value (#239).
         override void setBytes(int parameterIndex, byte[] x)
         {
-            bindParam(parameterIndex, x);
+            if (x is null)
+                setNull(parameterIndex, SqlType.VARBINARY);
+            else
+                bindParam(parameterIndex, x);
         }
 
+        /// ditto
         override void setUbytes(int parameterIndex, ubyte[] x)
         {
-            bindParam(parameterIndex, cast(byte[]) cast(void[]) x);
+            if (x is null)
+                setNull(parameterIndex, SqlType.VARBINARY);
+            else
+                bindParam(parameterIndex, cast(byte[]) cast(void[]) x);
         }
 
         /// Sent as text (`Decimal.toFixedString`); the server converts it to the column type.
@@ -1979,8 +1989,10 @@ version (USE_ODBC)
             setNull(parameterIndex, SqlType.VARCHAR);
         }
 
-        /// Binds a NULL, as a VARCHAR whatever `sqlType` is: the server converts it to
-        /// the column type (SQL Server converts a NULL of any type implicitly).
+        /// Binds a NULL: as a VARBINARY for the binary types (`VARBINARY`, `LONGVARBINARY`,
+        /// `BLOB`), since SQL Server doesn't convert a varchar to varbinary(max) implicitly,
+        /// not even a NULL (#239); as a VARCHAR for the others, which the server converts
+        /// to the column type.
         override void setNull(int parameterIndex, int sqlType)
         {
             checkClosed();
@@ -1991,8 +2003,9 @@ version (USE_ODBC)
 
             auto param = &params[parameterIndex - 1];
             param.data = null;
-            param.bindType = SQL_C_CHAR;
-            param.dbtype = SQL_VARCHAR;
+            const binary = sqlType == SqlType.VARBINARY || sqlType == SqlType.LONGVARBINARY || sqlType == SqlType.BLOB;
+            param.bindType = binary ? SQL_C_BINARY : SQL_C_CHAR;
+            param.dbtype = binary ? SQL_VARBINARY : SQL_VARCHAR;
             param.indicator = SQL_NULL_DATA;
             try
                 checkstmt!SQLBindParameter(stmt, cast(ushort) parameterIndex, SQL_PARAM_INPUT, param.bindType,
@@ -2299,8 +2312,15 @@ version (USE_ODBC)
             lastIsNull = !val.hasValue;
             if (lastIsNull)
                 return cast(Type)null;
-            else
-                return val.get!(Type);
+            // binary columns are read as byte[]: getUbytes gets the same bytes (#239)
+            if (auto b = val.peek!(byte[]))
+                return cast(Type) *b;
+            if (auto u = val.peek!(ubyte[]))
+                return cast(Type) *u;
+            if (!val.convertsTo!(Type))
+                throw new SQLException("Cannot convert column " ~ to!string(columnIndex) ~ " (" ~ val.type.toString() ~ ") to "
+                        ~ Type.stringof);
+            return val.get!(Type);
         }
 
         override byte[] getBytes(int columnIndex)
