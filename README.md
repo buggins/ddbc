@@ -204,7 +204,14 @@ writeln("reading all user table rows, but fetching only id and name (you will se
 foreach(ref e; stmt.select!(User, "id", "name")) {
     writeln("id:", e.id, " name:", e.name, " flags:", e.flags);
 }
+
+writeln("reading one row by id: throws SQLException if there is none");
+User u = stmt.get!User(3);
 ```
+
+`get!T(stmt, id)` and `get!T(stmt, filter)` throw an `SQLException` when no row matches; before ddbc 0.17 they
+returned an entity read from no row (a default one on SQLite). A range's `empty` can be called more than once
+without skipping a row, and closing a result set twice does nothing in every driver (#220).
 
 ### Errors
 
@@ -283,6 +290,13 @@ Connection strings should start with `ddbc:` followed by the driver type, eg: `d
 
 The overall format is typically `[ddbc:]<DRIVER:>//[ HOSTNAME [ ,PORT ]] [ ? <PARAMS> }]` except for SQLite
 
+`PARAMS`, after the first `?`, is a comma-separated list of `key=value` items. A value runs to the next comma: it
+may contain `=` and `?`, but not a comma, so pass such values (e.g. passwords) as connection properties. An item
+without `=` is an error; before ddbc 0.17 it was silently ignored.
+The native drivers (ClickHouse, SQL Server, Oracle, PostgreSQL) merge the connection properties and the URL's
+parameters, and the URL wins, also when the two name an option differently (`uid` against `user`, `pwd`
+against `password`); Oracle's keys ignore case (#215).
+
 ### SQLite
 
 SQLite can be configured for file based persistence or in-memory storage.
@@ -359,6 +373,11 @@ The PostgreSQL driver loads the client library (libpq) at run time. On Linux and
 package (e.g. `libpq-dev` or `postgresql-libs`). On Windows, install PostgreSQL (or just its command line tools) and add
 its `bin` directory, e.g. `C:\Program Files\PostgreSQL\17\bin`, to `PATH`: `libpq.dll` needs the other DLLs in that
 directory (OpenSSL, libintl, ...). ddbc no longer ships its own `libpq.dll`.
+
+Timestamps are read as by the native driver: `getSysTime` reads a `timestamp` as UTC (with its fraction) and a `date`
+as midnight UTC; `getDateTime`, `getDate` and `getTime` read a `timestamptz` in UTC, whatever the session's time zone.
+Before ddbc 0.17 these conversions threw (#228). A value outside what the driver parses (`infinity`, BC dates, years
+beyond 9999) is kept as text: its timestamp getters throw an `SQLException`, the rest of the result reads.
 
 ### PostgreSQL (native)
 

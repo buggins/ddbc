@@ -46,6 +46,26 @@ version (USE_MSSQL) {
             checkSqlServerTemporalText(conn);
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/220
+        public void testPodsRanges() {
+            import ddbc.test.common : checkPodsRanges;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("CREATE TABLE pods_item (id BIGINT PRIMARY KEY, name NVARCHAR(10))");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+            checkPodsRanges(conn);
+        }
+
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/239
         public void testBytesNullAndEmpty() {
             import ddbc.test.common : checkBytesNullAndEmpty;
@@ -561,6 +581,23 @@ version (USE_MSSQL) {
 
         this() {
             super(msSqlUrl());
+        }
+
+        /// The URL's parameters win over the connection properties also when they name an option differently
+        /// (`uid`/`pwd` against `user`/`password`, #215).
+        @Test
+        public void testUrlAliasesWin() {
+            import std.array : replace;
+            import ddbc.common : createConnection;
+
+            string url = msSqlUrl().replace("?user=", "?uid=").replace(",password=", ",pwd=");
+            foreach (i; 0 .. 5) { // associative array order used to decide which spelling won
+                Connection c = createConnection(url, ["user": "nobody", "password": "wrong", "USERNAME": "nobody"]);
+                scope(exit) c.close();
+                Statement stmt = c.createStatement();
+                scope(exit) stmt.close();
+                assertTrue(stmt.executeQuery("SELECT 1").next());
+            }
         }
 
         /// The URL's `io` overrides the properties' `io_mode`, as any key (buggins/dbwire#95).

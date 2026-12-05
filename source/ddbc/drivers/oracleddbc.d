@@ -426,7 +426,23 @@ version (USE_ORACLE)
          */
         this(string url, string[string] params)
         {
-            string[string] all = mergeUrlParams(url, params, true); // keys ignore case
+            // keys ignore case; the keys that name one option (optionsFromUrl) are canonical before merging (#215)
+            static string[string] aliases()
+            {
+                return ["user": "user", "username": "user", "uid": "user", "password": "password", "pwd": "password",
+                    "database": "service_name", "service": "service_name", "service_name": "service_name",
+                    "auto_commit": "auto_commit", "autocommit": "auto_commit",
+                    // oracle-native's own synonyms (OR.ConnectionOptions.fromParams)
+                    "server": "server", "server_type": "server", "pool_connection_class": "pool_connection_class",
+                    "cclass": "pool_connection_class", "pool_purity": "pool_purity", "purity": "pool_purity",
+                    "proxy_client": "proxy_client", "proxy_client_name": "proxy_client", "secure": "secure",
+                    "tcps": "secure", "tls_ca_file": "tls_ca_file", "ssl_ca": "tls_ca_file",
+                    "wallet_location": "wallet_location", "my_wallet_directory": "wallet_location",
+                    "fetch_size": "fetch_size", "arraysize": "fetch_size", "connect_timeout": "connect_timeout",
+                    "transport_connect_timeout": "connect_timeout"];
+            }
+
+            string[string] all = mergeUrlParams(url, params, true, aliases());
             auto options = optionsFromUrl(url, all, autoCommit);
             try
             {
@@ -1296,9 +1312,11 @@ version (USE_ORACLE)
             return metadata;
         }
 
+        /// Closing twice does nothing, as in JDBC (pods' ranges and their copies close the same result, #220).
         override void close()
         {
-            checkClosed();
+            if (closed)
+                return;
             auto conn = stmt.conn;
             conn.lock();
             scope (exit)

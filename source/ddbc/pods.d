@@ -892,22 +892,36 @@ string generateSelectForGetSQLWithFilter(T)() {
   return res;
 }
 
+/++
+The entity with the given `id`.
+
+Throws: `SQLException` (SQLSTATE 02000) if there is no such row (#220).
++/
 T get(T)(Statement stmt, long id) {
   T entity;
   static immutable getSQL = generateSelectForGetSQL!T();
   ResultSet r;
   r = stmt.executeQuery(getSQL ~ to!string(id));
-  r.next();
+  scope(exit) r.close();
+  if (!r.next())
+    throw new SQLException("No " ~ T.stringof ~ " with id " ~ to!string(id), "02000", cast(Throwable) null); // no data
   mixin(getAllColumnsReadCode!T());
   return entity;
 }
 
+/++
+The first entity that matches `filter` (an SQL condition).
+
+Throws: `SQLException` (SQLSTATE 02000) if no row matches (#220).
++/
 T get(T)(Statement stmt, string filter) {
   T entity;
   static immutable getSQL = generateSelectForGetSQLWithFilter!T();
   ResultSet r;
   r = stmt.executeQuery(getSQL ~ filter);
-  r.next();
+  scope(exit) r.close();
+  if (!r.next())
+    throw new SQLException("No " ~ T.stringof ~ " matches the filter", "02000", cast(Throwable) null); // no data
   mixin(getAllColumnsReadCode!T());
   return entity;
 }
@@ -1026,9 +1040,21 @@ T get(T)(ResultSet r) {
 
 /// range for select query
 struct select(T, fieldList...) if (__traits(isPOD, T)) {
-  T entity;
   private Statement stmt;
-  private ResultSet r;
+  // The result and the position, shared by the copies of the range (foreach makes one): the last copy to go
+  // closes the result (#220).
+  private static final class Cursor {
+    ResultSet r;
+    T entity;
+    bool fetched; // the current row is read: empty() reads it once, so asking again doesn't skip a row
+    bool atEnd;
+    int copies = 1;
+  }
+  private Cursor cursor;
+  /// The current row (as `front`).
+  @property ref T entity() {
+    return front;
+  }
   static immutable selectSQL = generateSelectSQL!(T, fieldList)();
   string whereCondSQL;
   string orderBySQL;
@@ -1036,6 +1062,11 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
   string offsetSQL;
   this(Statement stmt) {
     this.stmt = stmt;
+    cursor = new Cursor;
+  }
+  this(this) {
+    if (cursor)
+      cursor.copies++;
   }
   ref select where(string whereCond) {
     whereCondSQL = " WHERE " ~ whereCond;
@@ -1098,10 +1129,17 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
     }
     return this;
   }
+  /// The current row; runs the query and reads the first row if `empty` wasn't asked yet.
   ref T front() {
-    return entity;
+    if (!cursor.fetched)
+      empty();
+    return cursor.entity;
   }
+  /// Moves to the next row (each call uses up one row, with or without `empty` in between).
   void popFront() {
+    if (!cursor.fetched)
+      empty();
+    cursor.fetched = false;
   }
   //@property ulong size() {
   //  // Currently ddbc.core.ResultSet::getFetchSize() only works for mysql and postgres 
@@ -1109,7 +1147,7 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
   //  // return r ? r.getFetchSize() : 0; // todo: find out why resultset always null
   //}
   @property bool empty() {
-    if (!r) {
+    if (!cursor.r) {
       if((limitSQL || offsetSQL) && !orderBySQL) {
         warning("when using LIMIT and/or OFFSET then ORDER BY should be used");
       }
@@ -1118,15 +1156,24 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
           if(limitSQL && !offsetSQL) {
             offset(0); // SQL Server requires offset if limit is used
           }
-          r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL ~ offsetSQL ~ limitSQL);
+          cursor.r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL ~ offsetSQL ~ limitSQL);
           break;
         default:
-          r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL ~ limitSQL ~ offsetSQL);
+          cursor.r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL ~ limitSQL ~ offsetSQL);
       }
     }
-    if (!r.next())
+    if (cursor.fetched)
+      return cursor.atEnd;
+    if (!cursor.r.next()) {
+      cursor.atEnd = cursor.fetched = true;
       return true;
+    }
+    ResultSet r = cursor.r;
+    T entity;
     mixin(getAllColumnsReadCode!(T, fieldList));
+    cursor.entity = entity; // only a row read completely counts: a failed conversion leaves the range as it was
+    cursor.atEnd = false;
+    cursor.fetched = true;
     return false;
   }
   /// Closes the result. In a GC finalizer (a range kept in a collected object) it does nothing: the
@@ -1135,10 +1182,10 @@ struct select(T, fieldList...) if (__traits(isPOD, T)) {
   ~this() {
     import core.memory : GC;
 
-    if (GC.inFinalizer)
+    if (GC.inFinalizer || cursor is null)
       return;
-    if (r)
-      r.close();
+    if (--cursor.copies == 0 && cursor.r)
+      cursor.r.close();
   }
 }
 
@@ -1425,19 +1472,33 @@ bool isSupportedSimpleTypeRefList(destList...)() {
 
 struct select(Args...)  {//if (isSupportedSimpleTypeRefList!Args())
     private Statement stmt;
-    private ResultSet r;
-    private void delegate() _copyFunction;
-    private int rowIndex;
-    
+    // reads the current row of `r` into the variables (r is a parameter: a copy of the range moves `this`)
+    private void delegate(ResultSet r) _copyFunction;
+    // The result and the position, shared by the copies of the range (foreach makes one): the last copy to
+    // go closes the result (#220).
+    private static final class Cursor {
+        ResultSet r;
+        int rowIndex;
+        bool fetched; // the current row is read: empty() reads it once, so asking again doesn't skip a row
+        bool atEnd;
+        int copies = 1;
+    }
+    private Cursor cursor;
+
     this(Args...)(Statement stmt, string sql, ref Args args) {
         this.stmt = stmt;
         selectSQL = sql;
-        _copyFunction = delegate() {
+        cursor = new Cursor;
+        _copyFunction = delegate(ResultSet r) {
             foreach(i, ref a; args) {
                 int index = i + 1;
                 mixin(getPropertyWriteCode!(typeof(a)));
             }
         };
+    }
+    this(this) {
+        if (cursor)
+            cursor.copies++;
     }
 
     string selectSQL;
@@ -1451,28 +1512,41 @@ struct select(Args...)  {//if (isSupportedSimpleTypeRefList!Args())
         orderBySQL = " ORDER BY " ~ order;
         return this;
     }
+    /// The index of the current row, whose values are in the variables; reads the first row if needed.
     int front() {
-        return rowIndex;
+        if (!cursor.fetched)
+            empty();
+        return cursor.rowIndex;
     }
+    /// Moves to the next row (each call uses up one row, with or without `empty` in between).
     void popFront() {
-        rowIndex++;
+        if (!cursor.fetched)
+            empty();
+        cursor.rowIndex++;
+        cursor.fetched = false;
     }
     @property bool empty() {
-        if (!r)
-            r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL);
-        if (!r.next())
+        if (!cursor.r)
+            cursor.r = stmt.executeQuery(selectSQL ~ whereCondSQL ~ orderBySQL);
+        if (cursor.fetched)
+            return cursor.atEnd;
+        if (!cursor.r.next()) {
+            cursor.atEnd = cursor.fetched = true;
             return true;
-        _copyFunction();
+        }
+        _copyFunction(cursor.r);
+        cursor.atEnd = false;
+        cursor.fetched = true;
         return false;
     }
-    /// Closes the result, except in a GC finalizer (see `select`'s destructor, #211).
+    /// Closes the result when the last copy goes, except in a GC finalizer (see `select`'s destructor, #211).
     ~this() {
         import core.memory : GC;
 
-        if (GC.inFinalizer)
+        if (GC.inFinalizer || cursor is null)
             return;
-        if (r)
-            r.close();
+        if (--cursor.copies == 0 && cursor.r)
+            cursor.r.close();
     }
 
 }

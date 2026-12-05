@@ -81,6 +81,26 @@ version(USE_CLICKHOUSE) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/220
+        public void testPodsRanges() {
+            import ddbc.test.common : checkPodsRanges;
+
+            Statement stmt = conn.createStatement();
+            scope(exit) stmt.close();
+            stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("CREATE TABLE pods_item (id Int64, name String) ENGINE = MergeTree ORDER BY id");
+            scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS pods_item");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (1, 'a')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (2, 'b')");
+            stmt.executeUpdate("INSERT INTO pods_item VALUES (3, 'c')");
+            checkPodsRanges(conn);
+        }
+
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

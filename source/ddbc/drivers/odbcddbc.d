@@ -808,8 +808,9 @@ version (USE_ODBC)
             // addToConnectionString("", "MultipleActiveResultSets"); // true;
             // addToConnectionString("", "Packet Size"); // 4096; (default is 8192)
             string connectionString = connectionProps.join(';');
-            
-            info(connectionString);
+
+            // logged without the password
+            info(connectionProps.map!(p => p.toLower.startsWith("pwd=") ? "Pwd=***" : p).join(';'));
 
             SQLCHAR[1024] outstr;
             SQLSMALLINT outstrlen;

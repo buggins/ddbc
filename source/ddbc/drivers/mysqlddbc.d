@@ -1237,11 +1237,15 @@ public:
         return metadata;
     }
 
+    /// Closing twice does nothing, as in JDBC (pods' ranges and their copies close the same result, #220).
+    /// Closing a result the statement replaced by a newer one leaves the newer one open.
     override void close() {
-        checkClosed();
+        if (closed)
+            return;
         lock();
         scope(exit) unlock();
-        stmt.closeResultSet();
+        if (stmt.resultSet is this)
+            stmt.closeResultSet();
        	closed = true;
     }
     override bool first() {

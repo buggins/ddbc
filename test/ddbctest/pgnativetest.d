@@ -294,6 +294,23 @@ version (USE_PGNATIVE) {
             super(pgnativeUrl());
         }
 
+        /// The URL's parameters win over the connection properties also when they name an option differently
+        /// (`uid`/`pwd` against `user`/`password`, #215).
+        @Test
+        public void testUrlAliasesWin() {
+            import std.array : replace;
+            import ddbc.common : createConnection;
+
+            string url = pgnativeUrl().replace("?user=", "?uid=").replace(",password=", ",pwd=");
+            foreach (i; 0 .. 5) { // associative array order used to decide which spelling won
+                Connection c = createConnection(url, ["user": "nobody", "password": "wrong", "USERNAME": "nobody"]);
+                scope(exit) c.close();
+                Statement stmt = c.createStatement();
+                scope(exit) stmt.close();
+                assertTrue(stmt.executeQuery("SELECT 1").next());
+            }
+        }
+
         /// postgres:// and postgresql:// URLs (without the libpq driver), libpq keywords, ODBC-style names.
         @Test
         public void testUrlForms() {
