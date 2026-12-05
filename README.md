@@ -345,6 +345,14 @@ ddbc:sqlite::memory:
 ddbc:sqlite:ddbc-test.sqlite?busy_timeout=5000
 ```
 
+SQLite has no unsigned 64-bit type. `setUlong` (also through `setVariant` and a `ulong` member of a POD struct) stores
+a value above `long.max` as the signed 64-bit integer with the same bits: `ulong.max` is stored as -1. In a column
+that keeps integers (INTEGER or NUMERIC affinity, or none) `getUlong` reads it back unchanged, but SQL (comparisons,
+`ORDER BY`, `SUM`), `getLong`, `getVariant`, `getString` and other clients see the negative number; a REAL column
+turns it into a double, which loses the low bits (#295). When the database itself must compare or sort such values,
+store them as text, and read them with `getString` and `to!ulong`: `getUlong` gets SQLite's conversion of the text,
+which stops at `long.max`.
+
 With auto-commit off, SQLite may roll the transaction back by itself after some errors (`SQLITE_FULL`,
 `SQLITE_IOERR`, `SQLITE_NOMEM`, `SQLITE_INTERRUPT`). The driver then refuses to start further statements, `commit()` and
 `setAutoCommit(true)` until `rollback()`, instead of letting them run in auto-commit mode. The same happens when a

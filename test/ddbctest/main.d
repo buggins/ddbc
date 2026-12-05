@@ -128,6 +128,53 @@ class SQLiteTest : DdbcTestFixture {
         checkNullVariants(conn, "ddbc_nulls");
     }
 
+    /// A POD for testUlongAboveLongMax (table ulong_row).
+    static struct UlongRow {
+        long id;
+        ulong v;
+    }
+
+    @Test // https://github.com/buggins/ddbc/issues/295
+    public void testUlongAboveLongMax() {
+        import ddbc.pods : insert;
+
+        // SQLite has no unsigned 64-bit type: the bits are stored as a signed INTEGER, which getUlong reads back
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+        stmt.executeUpdate("DROP TABLE IF EXISTS ulong_row");
+        stmt.executeUpdate("CREATE TABLE ulong_row (id INTEGER PRIMARY KEY, v INTEGER, t TEXT)");
+        scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS ulong_row");
+        PreparedStatement ps = conn.prepareStatement("INSERT INTO ulong_row (id, v, t) VALUES (?, ?, ?)");
+        scope(exit) ps.close();
+        ps.setLong(1, 1);
+        ps.setUlong(2, ulong.max);
+        ps.setString(3, "18446744073709551615"); // as text
+        ps.executeUpdate();
+        ps.setLong(1, 2);
+        ps.setVariant(2, Variant(ulong.max));
+        ps.setNull(3);
+        ps.executeUpdate();
+        UlongRow row = UlongRow(3, long.max + 1UL);
+        assertTrue(stmt.insert(row));
+
+        ddbc.core.ResultSet rs = stmt.executeQuery("SELECT id, v, v < 0, CAST(v AS TEXT), t FROM ulong_row ORDER BY id");
+        scope(exit) rs.close();
+        foreach (id; 1 .. 4) {
+            assertTrue(rs.next());
+            const expected = id == 3 ? long.max + 1UL : ulong.max;
+            assertEquals(expected, rs.getUlong(2));
+            assertEquals(cast(long) expected, rs.getLong(2)); // what SQL and other clients see
+            assertEquals(cast(long) expected, rs.getVariant(2).get!long);
+            assertTrue(rs.getBoolean(3));
+            assertEquals(to!string(cast(long) expected), rs.getString(4));
+            if (id == 1) {
+                // text above long.max: getUlong gets SQLite's clamped integer; read it as a string
+                assertEquals(cast(ulong) long.max, rs.getUlong(5));
+                assertEquals(ulong.max, to!ulong(rs.getString(5)));
+            }
+        }
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/224
     public void testPodsBindValues() {
         import ddbc.test.common : checkPodsBindValues;
