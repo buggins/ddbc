@@ -38,6 +38,11 @@ version(PostgresTests) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/215
+        public void testBareUrlItem() {
+            checkBareUrlItem();
+        }
+
         @Test // https://github.com/buggins/ddbc/issues/238
         public void testQualifiedVariants() {
             import ddbc.test.common : checkQualifiedVariants;

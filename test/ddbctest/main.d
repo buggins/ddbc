@@ -31,6 +31,11 @@ class SQLiteTest : DdbcTestFixture {
         );
     }
 
+    @Test // https://github.com/buggins/ddbc/issues/215
+    public void testBareUrlItem() {
+        checkBareUrlItem();
+    }
+
     @Test // https://github.com/buggins/ddbc/issues/239
     public void testBytesNullAndEmpty() {
         import ddbc.test.common : checkBytesNullAndEmpty;

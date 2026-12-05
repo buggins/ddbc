@@ -854,20 +854,30 @@ private unittest {
 	assert(extractDriverNameFromURL("odbc://127.0.0.1:3306/mydb") == "odbc");
 }
 
-/// extract parameters from URL string to string[string] map, update url to strip params
+/++
+Extracts the parameters of a URL (`...?key=value,key=value`, after the first
+`?`) into `params`, and strips them and the `ddbc:` prefix from `url`. A value
+runs to the next comma: it may contain `=` and `?` (#215), but not a comma (pass
+such values, e.g. passwords, as connection properties). Empty items are skipped.
+
+Throws: `SQLException` for an item without `=` (naming its position, not its
+text, which may be part of a password).
++/
 void extractParamsFromURL(ref string url, ref string[string] params) {
     url = stripDdbcPrefix(url);
-    import std.string : lastIndexOf, split;
-    ptrdiff_t qmIndex = lastIndexOf(url, '?');
+    import std.algorithm.searching : findSplit;
+    import std.string : indexOf, split;
+    ptrdiff_t qmIndex = indexOf(url, '?');
     if (qmIndex >= 0) {
         string urlParams = url[qmIndex + 1 .. $];
         url = url[0 .. qmIndex];
-        string[] list = urlParams.split(",");
-        foreach(item; list) {
-            string[] keyValue = item.split("=");
-            if (keyValue.length == 2) {
-                params[keyValue[0]] = keyValue[1];
-            }
+        foreach(i, item; urlParams.split(",")) {
+            if (item.length == 0)
+                continue;
+            auto keyValue = item.findSplit("=");
+            enforce!SQLException(keyValue[1].length && keyValue[0].length,
+                    "URL parameter " ~ to!string(i + 1) ~ " is not key=value");
+            params[keyValue[0]] = keyValue[2];
         }
     }
 }
@@ -882,6 +892,21 @@ private unittest {
 	assert(params["user"] == "sa");
 	assert(params["password"] == "p@ss");
 	assert(params["driver"] == "FreeTDS");
+
+	// a value may contain '=' (#215); empty items are skipped; an item without '=' is refused
+	url = "mysql://h/db?password=ab=cd,,user=u,";
+	params = null;
+	extractParamsFromURL(url, params);
+	assert(params == ["password": "ab=cd", "user": "u"]);
+	url = "mysql://h/db?user=u,password=a?b=c,x=1";
+	params = null;
+	extractParamsFromURL(url, params);
+	assert(url == "mysql://h/db" && params == ["user": "u", "password": "a?b=c", "x": "1"]);
+	// the error names the item's position, not its text (the tail of a password with a comma)
+	import std.string : indexOf;
+	url = "mysql://h/db?user=u,password=s3cr,etX";
+	auto e = collectException!SQLException(extractParamsFromURL(url, params));
+	assert(e !is null && e.msg.indexOf("etX") < 0 && e.msg.indexOf("3") >= 0, e is null ? "" : e.msg);
 }
 
 /++
@@ -890,27 +915,52 @@ Merges a connection's properties and the parameters of its URL, which win, as th
 short form `io`, are first made a single `io_mode` key (dbwire's `normalizeIoModeKey`,
 buggins/dbwire#95), so that the URL's `io` overrides the properties' `io_mode` like any other key.
 
+Before merging, each source's keys are made canonical (#215): with `ignoreKeyCase` every key is
+lower-cased, and a key found in `aliases` (looked up in lower case, so the driver's own spelling of a
+canonical key is listed too) becomes its canonical key there, e.g. `uid` and `USER` become `user`.
+So the URL's `uid` overrides the properties' `user`.
+
 Params:
     url = the URL; its parameters are removed from it, as by `extractParamsFromURL`
     params = the connection properties
     ignoreKeyCase = whether the driver's keys ignore case (Oracle), so that `IO_MODE` is the same key
+    aliases = the driver's keys that name the same option: lower-case key => canonical key. One
+        source may give an option under two names only with exactly the same value (`yes` and
+        `true` count as different).
 
 Returns: the merged parameters.
 
 Throws: `SQLException`, its message starting with the source (`URL: ` or `connection properties: `),
-for an invalid `io` value (checked even if the other source overrides it) or a source giving two
-different modes. A single `io_mode` is checked by the driver, after merging.
+for an invalid `io` value (checked even if the other source overrides it), a source giving two
+different modes, or a source giving one option two different values under two of its names. A single
+`io_mode` is checked by the driver, after merging.
 +/
-string[string] mergeUrlParams(ref string url, const string[string] params, bool ignoreKeyCase = false) {
+string[string] mergeUrlParams(ref string url, const string[string] params, bool ignoreKeyCase = false,
+        const string[string] aliases = null) {
+    import std.uni : toLower;
     import dbwire.client.dsn : normalizeIoModeKey;
     import dbwire.exception : ClientException;
 
     string[string] normalized(const string[string] source, string name) {
+        string[string] ioNormalized;
         try {
-            return normalizeIoModeKey(source, ignoreKeyCase);
+            ioNormalized = normalizeIoModeKey(source, ignoreKeyCase);
         } catch (ClientException e) {
             throw new SQLException(name ~ ": " ~ e.msg, e);
         }
+        string[string] res;
+        string[string] spelling; // canonical key => the key it came from, for the error message
+        foreach (key, value; ioNormalized) {
+            string canonical = ignoreKeyCase ? key.toLower : key;
+            if (auto a = canonical.toLower in aliases)
+                canonical = *a;
+            if (auto previous = canonical in res)
+                enforce!SQLException(*previous == value, name ~ ": '" ~ spelling[canonical] ~ "' and '" ~ key
+                        ~ "' give different values for the same option");
+            res[canonical] = value;
+            spelling[canonical] = key;
+        }
+        return res;
     }
 
     string[string] fromUrl;
@@ -952,6 +1002,27 @@ private unittest {
 	// an invalid io_mode that the URL overrides doesn't matter (the connector checks the result)
 	url = "sqlserver://h?io=vibe";
 	assert(mergeUrlParams(url, ["io_mode": "fibers"]) == ["io_mode": "vibe"]);
+}
+
+/// Aliases and key case (#215).
+unittest {
+	const aliases = ["user": "user", "username": "user", "uid": "user", "password": "password", "pwd": "password"];
+	// the URL's alias overrides the properties' canonical key, and the reverse
+	string url = "ddbc:sqlserver://h,1433?uid=app,pwd=secret";
+	assert(mergeUrlParams(url, ["user": "sa", "password": "x"], false, aliases) == ["user": "app", "password": "secret"]);
+	url = "sqlserver://h?user=app";
+	assert(mergeUrlParams(url, ["UID": "sa"], false, aliases) == ["user": "app"]);
+	// other keys keep their case unless the driver ignores it
+	url = "sqlserver://h?app_name=a";
+	assert(mergeUrlParams(url, ["App_Name": "b"], false, aliases) == ["app_name": "a", "App_Name": "b"]);
+	url = "oracle://h?fetch_size=500";
+	assert(mergeUrlParams(url, ["FETCH_SIZE": "10"], true, aliases) == ["fetch_size": "500"]);
+	// one source naming an option twice: the same value is fine, different ones are refused
+	url = "sqlserver://h";
+	assert(mergeUrlParams(url, ["user": "a", "uid": "a"], false, aliases) == ["user": "a"]);
+	url = "sqlserver://h?user=a,uid=b";
+	auto e = collectException!SQLException(mergeUrlParams(url, null, false, aliases));
+	assert(e !is null && e.msg.startsWith("URL: "), e is null ? "" : e.msg);
 }
 
 /// sets user and password parameters in parameter map
