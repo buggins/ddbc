@@ -727,6 +727,10 @@ interface Statement : DialectAware {
 
 	/// ditto
 	int getQueryTimeout();
+
+	/// The connection that created this statement, as in JDBC (since ddbc 0.17, #224; every driver's statement had
+	/// it before as a class method).
+	Connection getConnection();
 }
 
 /// An object that represents a precompiled SQL statement. 
