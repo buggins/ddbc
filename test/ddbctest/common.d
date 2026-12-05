@@ -1,5 +1,6 @@
 module ddbc.test.common;
 
+import std.conv : to;
 import std.stdio : stdout, writeln;
 
 import dunit;
@@ -274,6 +275,111 @@ void checkSqlServerInsertId(Connection conn) {
     assertEquals("it's", rs.getString(1));
     assertTrue(rs.next());
     assertEquals("ab", rs.getString(1));
+}
+
+/++
+`executeQuery` of a batch reports the errors of the statements after the first one: the end of `next()` and
+`ResultSet.close()` read the rest of the batch and throw its first error. Another execution on the statement
+abandons the result: the rest of the batch still runs (#213).
++/
+void checkSqlServerQueryBatchErrors(Connection conn) {
+    import std.exception : assertThrown, collectException;
+    import ddbc.core : PreparedStatement, ResultSet, SQLException;
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    stmt.executeUpdate("DROP TABLE IF EXISTS query_batch");
+    scope(exit) stmt.executeUpdate("DROP TABLE IF EXISTS query_batch");
+    stmt.executeUpdate("CREATE TABLE query_batch (id INT PRIMARY KEY)");
+    stmt.executeUpdate("INSERT INTO query_batch VALUES (1)");
+
+    bool exists(int id) {
+        Statement s = conn.createStatement();
+        scope(exit) s.close();
+        ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM query_batch WHERE id = " ~ to!string(id));
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        return rs.getInt(1) == 1;
+    }
+
+    // the end of the rows: the duplicate key of the second statement
+    ResultSet rs = stmt.executeQuery("SELECT 1; INSERT INTO query_batch VALUES (1)");
+    assertTrue(rs.next());
+    assertEquals(1, rs.getInt(1));
+    auto e = collectException!SQLException(rs.next());
+    assertTrue(e !is null);
+    assertEquals(2627, e.getErrorCode()); // duplicate key (the native driver has no SQLSTATE)
+    assertFalse(rs.next()); // then just the end
+    rs.close();
+
+    // the first error of several; the statements between them run
+    rs = stmt.executeQuery("SELECT 1; INSERT INTO query_batch VALUES (1); INSERT INTO query_batch VALUES (2); "
+            ~ "SELECT 1 / 0");
+    assertTrue(rs.next());
+    e = collectException!SQLException(rs.next());
+    assertTrue(e !is null);
+    assertEquals(2627, e.getErrorCode()); // duplicate key (the native driver has no SQLSTATE)
+    rs.close();
+    assertTrue(exists(2));
+
+    // closed before the end of the rows
+    rs = stmt.executeQuery("SELECT 1 UNION ALL SELECT 2; INSERT INTO query_batch VALUES (1)");
+    assertTrue(rs.next());
+    assertThrown!SQLException(rs.close());
+    rs.close(); // again: nothing
+    // also after isLast() read ahead (the native driver then has the error already)
+    rs = stmt.executeQuery("SELECT 1; INSERT INTO query_batch VALUES (1)");
+    assertTrue(rs.next());
+    assertFalse(rs.isLast());
+    assertThrown!SQLException(rs.close());
+    rs = stmt.executeQuery("SELECT 1 UNION ALL SELECT 2; INSERT INTO query_batch VALUES (3)");
+    assertTrue(rs.next());
+    rs.close();
+    assertTrue(exists(3));
+
+    // abandoned by another execution on the statement: the rest of the batch runs, its error isn't thrown
+    rs = stmt.executeQuery("SELECT 1 UNION ALL SELECT 2; INSERT INTO query_batch VALUES (4); "
+            ~ "INSERT INTO query_batch VALUES (1)");
+    assertTrue(rs.next());
+    ResultSet other = stmt.executeQuery("SELECT 5");
+    assertTrue(other.next());
+    assertEquals(5, other.getInt(1));
+    other.close();
+    assertTrue(exists(4));
+
+    // the first statement fails: the rest runs, and the error is thrown, by executeQuery (ODBC: the driver returns
+    // it from the execute call) or at the end of the rows (native: mssql-native throws when the response ends)
+    e = collectException!SQLException({
+        rs = stmt.executeQuery("INSERT INTO query_batch VALUES (1); INSERT INTO query_batch VALUES (6); SELECT 1");
+        while (rs.next()) {}
+        rs.close();
+    }());
+    assertTrue(e !is null);
+    assertEquals(2627, e.getErrorCode());
+    assertTrue(exists(6));
+
+    // an error in the rows ends them: thrown once, then the end, and close() doesn't throw it again
+    rs = stmt.executeQuery("SELECT 1 / (5000 - ROW_NUMBER() OVER (ORDER BY (SELECT 1))) FROM sys.all_columns a "
+            ~ "CROSS JOIN sys.all_columns b");
+    int rows;
+    e = collectException!SQLException({ while (rs.next()) rows++; }());
+    assertTrue(e !is null);
+    assertEquals(8134, e.getErrorCode()); // divide by zero
+    assertTrue(rows > 0 && rows < 5000);
+    assertFalse(rs.next());
+    rs.close();
+
+    // a prepared statement, executed again afterwards
+    PreparedStatement ps = conn.prepareStatement("SELECT ?; INSERT INTO query_batch VALUES (1)");
+    scope(exit) ps.close();
+    foreach (i; 0 .. 2) {
+        ps.setInt(1, 7);
+        rs = ps.executeQuery();
+        assertTrue(rs.next());
+        assertEquals(7, rs.getInt(1));
+        assertThrown!SQLException(rs.next());
+        rs.close();
+    }
 }
 
 /++
