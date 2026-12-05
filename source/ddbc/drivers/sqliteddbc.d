@@ -1274,13 +1274,16 @@ version(USE_SQLITE) {
             return metadata;
         }
 
+        /// Closing twice does nothing; closing a result the statement replaced by a newer one leaves the newer
+        /// one open (#220).
         override void close() {
             if (closed)
                 return;
             checkClosed();
             lock();
             scope(exit) unlock();
-            stmt.closeResultSet();
+            if (stmt.resultSet is this)
+                stmt.closeResultSet();
             closed = true;
         }
         override bool first() {

@@ -1319,9 +1319,11 @@ version (USE_PGNATIVE)
             return metadata;
         }
 
+        /// Closing twice does nothing, as in JDBC (pods' ranges and their copies close the same result, #220).
         override void close()
         {
-            checkClosed();
+            if (closed)
+                return;
             auto conn = stmt.conn;
             conn.lock();
             scope (exit)

@@ -204,7 +204,14 @@ writeln("reading all user table rows, but fetching only id and name (you will se
 foreach(ref e; stmt.select!(User, "id", "name")) {
     writeln("id:", e.id, " name:", e.name, " flags:", e.flags);
 }
+
+writeln("reading one row by id: throws SQLException if there is none");
+User u = stmt.get!User(3);
 ```
+
+`get!T(stmt, id)` and `get!T(stmt, filter)` throw an `SQLException` when no row matches; before ddbc 0.17 they
+returned an entity read from no row (a default one on SQLite). A range's `empty` can be called more than once
+without skipping a row, and closing a result set twice does nothing in every driver (#220).
 
 ### Errors
 
