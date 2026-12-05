@@ -42,7 +42,7 @@ import core.sync.mutex;
 import std.traits;
 import ddbc.common;
 import ddbc.core;
-import ddbc.drivers.utils : QueryTimeoutProperty, unqualified;
+import ddbc.drivers.utils : QueryTimeoutProperty, unqualify;
 
 version (USE_ODBC)
 {
@@ -1983,7 +1983,7 @@ version (USE_ODBC)
 
         override void setVariant(int parameterIndex, Variant x)
         {
-            x = unqualified(x); // a const or immutable value (#238)
+            unqualify(x); // a const or immutable value (#238, #289)
             if (auto d = x.peek!Decimal)
             {
                 setDecimal(parameterIndex, *d);
