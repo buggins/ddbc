@@ -34,6 +34,13 @@ version(USE_ODBC) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/208
+        public void testTemporalText() {
+            import ddbc.test.common : checkSqlServerTemporalText;
+
+            checkSqlServerTemporalText(conn);
+        }
+
         /// Statement.cancel() and the query timeout (#247).
         @Test
         public void testCancelAndTimeout() {

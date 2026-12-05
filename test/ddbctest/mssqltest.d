@@ -39,6 +39,13 @@ version (USE_MSSQL) {
             );
         }
 
+        @Test // https://github.com/buggins/ddbc/issues/208
+        public void testTemporalText() {
+            import ddbc.test.common : checkSqlServerTemporalText;
+
+            checkSqlServerTemporalText(conn);
+        }
+
         /// The pool ends a transaction started with BEGIN TRANSACTION while auto-commit is on (#245).
         @Test
         public void testPoolEndsSqlTransaction() {

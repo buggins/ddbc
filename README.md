@@ -438,6 +438,15 @@ or
 ddbc:odbc://localhost,1433?user=sa,password=bbk4k77JKH88g54,driver=FreeTDS
 ```
 
+`getString` gives dates and timestamps as SQL Server writes them, as the native driver does: `2026-11-23`,
+`2026-11-23 12:34:56.1234567` (with the column's fraction digits, at most 7), `2026-11-23 12:34:56.1234567 +01:00`
+for DATETIMEOFFSET. This form applies to every ODBC data source, not only SQL Server; a driver that doesn't report
+a column's scale gets the fraction without trailing zeros, and years outside 0001-9999 come in ISO's extended form
+(`-0043-03-15`). Before ddbc 0.17 it gave Phobos' form (`2026-Nov-23 12:34:56`) without the fraction (#208).
+`getVariant` still gives a `DateTime` (without the fraction) or, for DATETIMEOFFSET, a `SysTime`. A `time` keeps its
+fraction only with drivers that send it as text (SQL Server's ODBC Driver 17/18); FreeTDS and the legacy driver
+report it as `SQL_TYPE_TIME`, without one.
+
 ### Oracle (native)
 
 Use the `ORACLE` configuration (`"subConfigurations": { "ddbc": "ORACLE" }`): Oracle Net (TNS/TTC) in pure D through

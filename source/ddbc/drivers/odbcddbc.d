@@ -118,6 +118,56 @@ version (USE_ODBC)
     // is read as text, `yyyy-mm-dd hh:mm:ss[.fffffff] {+|-}hh:mm`.
     private enum short SQL_SS_TIMESTAMPOFFSET = -155;
 
+    /// A timestamp as SQL Server writes it, as the native driver's `getString` gives it (#208):
+    /// `YYYY-MM-DD HH:MM:SS[.f]`, with `digits` fraction digits (the column's scale: 7 for datetime2,
+    /// 3 for datetime, 0 for smalldatetime; at most 7, SysTime's resolution), and ` ±HH:MM` for a
+    /// DATETIMEOFFSET (`offset` given). `digits` 0 with a fraction (a driver that doesn't report the
+    /// scale) writes the fraction without trailing zeros. Years outside 0001-9999 (other databases)
+    /// come in ISO's extended form, e.g. `-0043-03-15`.
+    private string sqlServerTimestampText(DateTime dt, Duration fraction, int digits, const(Duration)* offset = null)
+    {
+        import std.format : format;
+        import std.string : stripRight;
+
+        string text = dt.date.toISOExtString() ~ " " ~ dt.timeOfDay.toISOExtString();
+        long value = fraction.total!"hnsecs";
+        if (digits > 0) {
+            if (digits > 7)
+                digits = 7;
+            foreach (i; digits .. 7)
+                value /= 10;
+            text ~= format(".%0*d", digits, value);
+        } else if (value != 0)
+            text ~= "." ~ format("%07d", value).stripRight("0"); // the scale unknown: the digits there are
+        if (offset !is null) {
+            const minutes = offset.total!"minutes";
+            const abs = minutes < 0 ? -minutes : minutes;
+            text ~= format(" %s%02d:%02d", minutes < 0 ? "-" : "+", abs / 60, abs % 60);
+        }
+        return text;
+    }
+
+    unittest
+    {
+        import core.time : dur, hnsecs;
+
+        const dt = DateTime(2026, 11, 23, 12, 34, 56);
+        assert(sqlServerTimestampText(dt, hnsecs(1_234_567), 7) == "2026-11-23 12:34:56.1234567");
+        assert(sqlServerTimestampText(dt, hnsecs(1_234_567), 3) == "2026-11-23 12:34:56.123");
+        assert(sqlServerTimestampText(dt, hnsecs(0), 0) == "2026-11-23 12:34:56"); // datetime2(0), smalldatetime
+        assert(sqlServerTimestampText(dt, hnsecs(50_000), 7) == "2026-11-23 12:34:56.0050000");
+        const plus = dur!"minutes"(60), minus = dur!"minutes"(-330);
+        assert(sqlServerTimestampText(dt, hnsecs(0), 0, &plus) == "2026-11-23 12:34:56 +01:00");
+        assert(sqlServerTimestampText(dt, hnsecs(0), 0, &minus) == "2026-11-23 12:34:56 -05:30");
+        // a scale of 0 with a fraction: the driver didn't report the scale
+        assert(sqlServerTimestampText(dt, hnsecs(1_250_000), 0) == "2026-11-23 12:34:56.125");
+        // the limits of SQL Server's range, and beyond (other databases)
+        assert(sqlServerTimestampText(DateTime(1, 1, 1), hnsecs(0), 7) == "0001-01-01 00:00:00.0000000");
+        assert(sqlServerTimestampText(DateTime(9999, 12, 31, 23, 59, 59), hnsecs(9_999_999), 7)
+                == "9999-12-31 23:59:59.9999999");
+        assert(sqlServerTimestampText(DateTime(-43, 3, 15), hnsecs(0), 0) == "-0043-03-15 00:00:00");
+    }
+
     /// Parses DATETIMEOFFSET text into a SysTime in a time zone with the value's offset.
     /// Throws: `DateTimeException` or `ConvException` if the text has another format.
     private SysTime parseDateTimeOffset(string text)
@@ -1390,6 +1440,8 @@ version (USE_ODBC)
             Variant value;
             /// The fractional seconds of a timestamp `value` (a `DateTime`), for `getSysTime`.
             Duration fracSecs;
+            /// The column's scale: the fraction digits of a timestamp, for `getString` (#208).
+            short decimalDigits;
 
             this(int nr)
             {
@@ -1405,8 +1457,10 @@ version (USE_ODBC)
                 nameLen += 1;
                 nameBuff.length = nameLen;*/
 
+                // ColumnSize stays null: the binding declares it SQLUINTEGER*, ODBC 3 SQLULEN* (8 bytes on
+                // 64-bit), so a pointer to a uint there would be overrun
                 checkstmt!SQLDescribeCol(stmt, this.nr, nameBuff.ptr,
-                        nameLen, null, &this.dataType, null, null, &this.nullAble);
+                        nameLen, null, &this.dataType, null, &this.decimalDigits, &this.nullAble);
 
                 this.name = fromStringz(nameBuff.ptr).idup;
             }
@@ -1501,6 +1555,9 @@ version (USE_ODBC)
                 {
                     import core.time : nsecs;
                     auto s = val.get!(SQL_TIMESTAMP_STRUCT);
+                    // nanoseconds: a driver giving a second or more would make a wrong time (#208)
+                    enforce!SQLException(s.fraction < 1_000_000_000,
+                            "Invalid timestamp from the driver: a fraction of " ~ to!string(s.fraction) ~ " ns");
                     fracSecs = nsecs(s.fraction);
                     return Variant(DateTime(s.year, s.month, s.day, s.hour, s.minute, s.second));
                 }
@@ -2320,10 +2377,21 @@ version (USE_ODBC)
             scope (exit)
                 unlock();
 
-            auto v = stmt.getColumn(columnIndex).value;
+            auto column = stmt.getColumn(columnIndex);
+            auto v = column.value;
             lastIsNull = !v.hasValue;
             if (lastIsNull)
                 return null;
+            // dates and timestamps as SQL Server writes them, with the column's fraction digits, as the native
+            // driver gives them (#208); Phobos' toString wrote 2026-Nov-23 and dropped the fraction
+            if (auto dt = v.peek!(DateTime))
+                return sqlServerTimestampText(*dt, column.fracSecs, column.decimalDigits);
+            if (auto st = v.peek!(SysTime)) {
+                const offset = st.utcOffset;
+                return sqlServerTimestampText(cast(DateTime) *st, st.fracSecs, column.decimalDigits, &offset);
+            }
+            if (auto d = v.peek!(Date))
+                return d.toISOExtString();
             return v.convertsTo!(string) ? v.get!(string) : v.toString();
         }
 

@@ -72,6 +72,32 @@ class DdbcTestFixture {
 }
 
 /++
+`getString` of SQL Server's date and time types gives SQL Server's text, with the
+column's fraction digits, the same in the ODBC and the native driver (#208).
++/
+void checkSqlServerTemporalText(Connection conn) {
+    import ddbc.core : ResultSet;
+
+    Statement stmt = conn.createStatement();
+    scope(exit) stmt.close();
+    ResultSet rs = stmt.executeQuery("SELECT CAST('2026-11-23 12:34:56.1234567' AS datetime2(7)), "
+            ~ "CAST('2026-11-23 12:34:56.1234567' AS datetime2(3)), CAST('2026-11-23 12:34:56.123' AS datetime), "
+            ~ "CAST('2026-11-23' AS date), CAST('2026-11-23 12:34:56.1234567 +01:00' AS datetimeoffset(7)), "
+            ~ "CAST('12:34:56.1234567' AS time(7)), CAST('2026-11-23 12:34:56' AS datetime2(0)), "
+            ~ "CAST('2026-11-23 12:34:00' AS smalldatetime), CAST('2026-11-23 12:34:56.1' AS datetime2(7)), "
+            ~ "CAST('2026-11-23 12:34:56.000' AS datetime), CAST('2026-11-23 12:34:56 +01:00' AS datetimeoffset(0)), "
+            ~ "CAST('0001-01-01 00:00:00' AS datetime2(7)), CAST('9999-12-31 23:59:59.9999999' AS datetime2(7))");
+    scope(exit) rs.close();
+    assertTrue(rs.next());
+    immutable expected = ["2026-11-23 12:34:56.1234567", "2026-11-23 12:34:56.123", "2026-11-23 12:34:56.123",
+        "2026-11-23", "2026-11-23 12:34:56.1234567 +01:00", "12:34:56.1234567", "2026-11-23 12:34:56",
+        "2026-11-23 12:34:00", "2026-11-23 12:34:56.1000000", "2026-11-23 12:34:56.000", "2026-11-23 12:34:56 +01:00",
+        "0001-01-01 00:00:00.0000000", "9999-12-31 23:59:59.9999999"];
+    foreach (i, text; expected)
+        assertEquals(text, rs.getString(cast(int) i + 1));
+}
+
+/++
 Round trip of exact decimals through `setDecimal`/`setVariant` and `getDecimal`,
 for the decimal tests of each database. The table must have the columns
 `id` (integer), `amount` and `missing` (both nullable decimals with scale 4),
