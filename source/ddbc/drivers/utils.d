@@ -100,11 +100,13 @@ unittest {
 }
 
 /++
-`v` with a `const` or `immutable` value replaced by a mutable copy, so that a
+Replaces a `const` or `immutable` value in `v` by a mutable copy, so that a
 driver's `setVariant` recognizes it with `peek!T`, `convertsTo!T` or
 `type == typeid(T)` (#238): `std.variant` doesn't, e.g.
 `Variant(cast(immutable) Date(2019, 9, 15)).convertsTo!Date` is false.
-Every driver's `setVariant` calls it first.
+Every driver's `setVariant` calls it first. It changes `v` only when it converts: assigning a
+`Variant` a copy of itself wipes a value too large for its inline storage (a `Decimal`) with older
+Phobos, as `x = unqualified(x)` did (#289).
 
 Converted: `bool`, the integer, floating point and character types, `string`,
 `Date`, `DateTime`, `TimeOfDay`, `SysTime`, `Duration`, `UUID` and `Decimal`;
@@ -112,75 +114,108 @@ arrays of `const` or `immutable` bytes and floating point numbers (a
 `Variant` keeps an `immutable(ubyte[])` as `immutable(ubyte)[]`), copied with
 `dup`; character arrays, as `string`, `wstring` or `dstring`.
 
-Returned as they are: `shared` values, enums (`std.variant` can't hand out the
+Left as they are: `shared` values, enums (`std.variant` can't hand out the
 value of an enum known only at run time), and the connectors' own types
 (`Interval`, `MonthInterval`, ...): pass those unqualified.
 +/
-Variant unqualified(Variant v) {
+void unqualify(ref Variant v) {
     import std.datetime : Date, DateTime, Duration, SysTime, TimeOfDay;
     import std.meta : AliasSeq;
     import std.uuid : UUID;
     import dbwire.types.decimal : Decimal;
 
     static foreach (E; AliasSeq!(byte, ubyte, float, double)) {
-        if (v.type == typeid(const(E)[]) || v.type == typeid(immutable(E)[]))
-            return Variant(v.get!(const(E)[]).dup);
+        if (v.type == typeid(const(E)[]) || v.type == typeid(immutable(E)[])) {
+            v = Variant(v.get!(const(E)[]).dup);
+            return;
+        }
     }
     static foreach (C; AliasSeq!(char, wchar, dchar)) {
-        if (v.type == typeid(C[]) || v.type == typeid(const(C)[]))
-            return Variant(v.get!(const(C)[]).idup);
+        if (v.type == typeid(C[]) || v.type == typeid(const(C)[])) {
+            v = Variant(v.get!(const(C)[]).idup);
+            return;
+        }
     }
     auto qualified = cast(TypeInfo_Const) v.type; // const, immutable (and shared, refused below)
     if (qualified is null || cast(TypeInfo_Shared) v.type !is null)
-        return v;
+        return; // nothing to convert: v stays as it is
     auto base = qualified.base;
     static foreach (T; AliasSeq!(bool, byte, ubyte, short, ushort, int, uint, long, ulong, float, double, real,
             char, wchar, dchar, string, Date, DateTime, TimeOfDay, SysTime, Duration, UUID, Decimal)) {
         if (base == typeid(T)) {
             T copy = v.get!(const T);
-            return Variant(copy);
+            v = Variant(copy); // a new Variant: its payload is not v's
+            return;
         }
     }
-    return v;
 }
 
 ///
 unittest {
+    import std.datetime : Date;
+    import std.variant : Variant;
+
+    // an immutable Date: setVariant sees a Date
+    Variant v = Variant(cast(immutable) Date(2019, 9, 15));
+    assert(!v.convertsTo!Date);
+    unqualify(v);
+    assert(v.convertsTo!Date && v.get!Date == Date(2019, 9, 15));
+}
+
+unittest {
     import std.datetime : DateTime, Duration, SysTime, UTC, dur;
     import std.uuid : UUID;
     import std.variant : Variant;
+    import dbwire.types.decimal : Decimal;
 
-    auto d = unqualified(Variant(cast(immutable) Date(2019, 9, 15)));
-    assert(d.convertsTo!Date && d.get!Date == Date(2019, 9, 15));
-    auto n = unqualified(Variant(cast(const) 5L));
+    static Variant converted(Variant x) {
+        unqualify(x);
+        return x;
+    }
+
+    auto n = converted(Variant(cast(const) 5L));
     assert(n.peek!long !is null && *n.peek!long == 5);
     immutable st = SysTime(DateTime(2019, 9, 15, 1, 2, 3), UTC());
-    assert(unqualified(Variant(st)).get!SysTime == st);
+    assert(converted(Variant(st)).get!SysTime == st);
     const dt = DateTime(2019, 9, 15, 1, 2, 3);
-    assert(unqualified(Variant(dt)).type == typeid(DateTime));
+    assert(converted(Variant(dt)).type == typeid(DateTime));
     const uuid = UUID("8ab3060e-2cba-4f23-b74c-b52db3bdfb46");
-    assert(unqualified(Variant(uuid)).type == typeid(UUID));
+    assert(converted(Variant(uuid)).type == typeid(UUID));
     const span = dur!"seconds"(5);
-    assert(unqualified(Variant(span)).type == typeid(Duration));
+    assert(converted(Variant(span)).type == typeid(Duration));
     // arrays: the element type carries the qualifier
     immutable(ubyte[]) bytes = [1, 2];
-    auto b = unqualified(Variant(bytes));
+    auto b = converted(Variant(bytes));
     assert(b.peek!(ubyte[]) !is null && *b.peek!(ubyte[]) == [1, 2]);
     const(byte)[] cb = [3];
-    assert(unqualified(Variant(cb)).type == typeid(byte[]));
+    assert(converted(Variant(cb)).type == typeid(byte[]));
     const(double)[] vector = [1.5];
-    assert(unqualified(Variant(vector)).type == typeid(double[]));
+    assert(converted(Variant(vector)).type == typeid(double[]));
     const(char)[] chars = "xy";
-    assert(unqualified(Variant(chars)).get!string == "xy");
+    assert(converted(Variant(chars)).get!string == "xy");
     const(wchar)[] wide = "w"w;
-    assert(unqualified(Variant(wide)).type == typeid(wstring));
-    // unqualified values, enums and shared values are returned as they are
-    assert(unqualified(Variant(7)).get!int == 7);
-    assert(!unqualified(Variant()).hasValue);
+    assert(converted(Variant(wide)).type == typeid(wstring));
+    const(Decimal) d = Decimal.fromString("-1.25");
+    auto cd = converted(Variant(d));
+    assert(cd.peek!Decimal !is null && (*cd.peek!Decimal).toString() == "-1.25");
+    // unqualified values, enums and shared values are left as they are
+    assert(converted(Variant(7)).get!int == 7);
+    assert(!converted(Variant()).hasValue);
     enum E { a }
-    assert(unqualified(Variant(cast(const) E.a)).type == typeid(const(E)));
+    assert(converted(Variant(cast(const) E.a)).type == typeid(const(E)));
     shared int sh = 3;
-    assert(unqualified(Variant(sh)).type == typeid(shared int));
+    assert(converted(Variant(sh)).type == typeid(shared int));
+}
+
+// A value unqualify doesn't convert stays intact, also one too large for the Variant's inline storage: assigning a
+// Variant a copy of itself (x = unqualified(x), as the drivers did) wiped it with older Phobos (#289)
+unittest {
+    import std.variant : Variant;
+    import dbwire.types.decimal : Decimal;
+
+    Variant big = Variant(Decimal.fromString("7.5"));
+    unqualify(big);
+    assert((*big.peek!Decimal).toString() == "7.5");
 }
 
 string copyCString(T)(const T* c, int actualLength = -1) if (is(T == char) || is (T == ubyte)) {
