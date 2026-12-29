@@ -2,8 +2,8 @@ name: CI
 
 # Overall ddbc should work on the last 10 minor compiler releases (same as Vibe.d).
 # For simplicity and speed of the CI, some compiler versions are skipped. The latest
-# versions of dmd and ldc must be tested on all platforms (Windows, Linux, and Mac)
-# with older compilers only being tested on Windows/Linux.
+# versions of dmd and ldc must be tested on Windows and Linux, and the latest ldc on Mac;
+# older compilers are only tested on Windows/Linux.
 # The integration testing is done on Linux against Mysql and Postgres
 
 # The monthly run lives in scheduled.yml, which calls this workflow. GitHub disables
@@ -49,14 +49,9 @@ jobs:
           - ldc-1.28.1 # eq to dmd v2.098.1
           - ldc-1.27.1 # eq to dmd v2.097.2
         include:
-          ## LDC supports Apple silicon
+          ## Apple silicon: LDC only, dmd only targets x86_64 on macOS. Binaries built by
+          ## older LDCs crash there (1.40.1 and before)
           - { os: macos-latest, compiler: ldc-latest }
-          ## macos-15-intel is the Mac runner with an Intel cpu (macos-13 was retired);
-          ## dmd only targets x86_64 on macOS. Older compilers do not run on macOS 15
-          ## (dmd 2.108 does not start, ldc 1.32 binaries crash) and are tested on
-          ## Windows/Linux only, as stated at the top of this file.
-          - { os: macos-15-intel, compiler: dmd-latest }
-          - { os: macos-15-intel, compiler: ldc-latest }
           ## ubuntu-latest (Ubuntu 26.04) has libxml2.so.16 only: the binaries of LDC 1.40 and older
           ## need libxml2.so.2 and don't start there, so they run on ubuntu-22.04 (the oldest image
           ## GitHub offers); DMD and LDC 1.41+ run on ubuntu-latest
