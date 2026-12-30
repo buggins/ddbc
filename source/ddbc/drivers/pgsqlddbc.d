@@ -488,6 +488,7 @@ version(USE_PGSQL) {
     		this.url = url;
     		this.params = params;
     		//writeln("parsing url " ~ url);
+            checkUrlHost(url);
             extractParamsFromURL(url, this.params);
     		string dbName = "";
     		ptrdiff_t firstSlashes = std.string.indexOf(url, "//");
@@ -505,7 +506,12 @@ version(USE_PGSQL) {
     			string portString = hostname[portDelimiter + 1 .. $];
     			hostname = hostname[0 .. portDelimiter];
     			if (portString.length > 0)
-    				port = to!int(portString);
+    			{
+    				try
+    					port = to!int(portString);
+    				catch (ConvException)
+    					throw new SQLException("Invalid port in the URL"); // (its message may show a part of a password)
+    			}
     			if (port < 1 || port > 65535)
     				port = 5432;
     		}

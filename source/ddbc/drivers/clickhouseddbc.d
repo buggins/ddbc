@@ -430,6 +430,7 @@ version (USE_CLICKHOUSE)
                     "compression": "compress", "secure": "secure", "tls": "secure"];
             }
 
+            checkUrlHost(url, UrlHostForm.userInfo);
             string[string] all = mergeUrlParams(url, params, false, aliases());
             string dsn = url;
             string separator = "?";

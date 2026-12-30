@@ -222,9 +222,13 @@ int main(string[] args)
 		return 1;
 	}
 
-	writefln("Database Connection String : %s", url);
+	// without the parameters, which can hold the password
+	writefln("Database Connection String : %s", url.findSplit("?")[0]);
 	if(params !is null) {
-		writeln("Database Params: ", params);
+		string[string] shown = params.dup;
+		if("password" in shown)
+			shown["password"] = "***";
+		writeln("Database Params: ", shown);
 	}
 
 	// create connection pool

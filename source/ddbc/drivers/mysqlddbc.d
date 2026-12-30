@@ -334,6 +334,7 @@ public:
         this.params = params;
         try {
             //writeln("parsing url " ~ url);
+            checkUrlHost(url);
             extractParamsFromURL(url, this.params);
             string dbName = "";
     		ptrdiff_t firstSlashes = std.string.indexOf(url, "//");
@@ -353,8 +354,8 @@ public:
                 if (portString.length > 0) {
                     try
                         port = to!int(portString);
-                    catch (ConvException e)
-                        throw new SQLException("Invalid port in the URL: " ~ e.msg, e);
+                    catch (ConvException)
+                        throw new SQLException("Invalid port in the URL"); // (not e: it may show a part of a password)
                 }
                 if (port < 1 || port > 65535)
                     port = 3306;

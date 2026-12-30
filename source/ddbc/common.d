@@ -854,6 +854,173 @@ private unittest {
 	assert(extractDriverNameFromURL("odbc://127.0.0.1:3306/mydb") == "odbc");
 }
 
+/// What a driver accepts as the host of its URL, for `checkUrlHost`
+enum UrlHostForm {
+    plain, /// `host`, `host:port`, `[IPv6]:port`, or a list of them
+    userInfo, /// also with `user:password@` before it (ClickHouse)
+    odbc /// ODBC's `Server`: also a protocol (`tcp:host,1433`), an instance, or an IPv6 address without brackets
+}
+
+/++
+Refuses a URL that has a user and password before the host (`mysql://user:password@host/db`), or
+seems to have a part of them there (`user:password?...`, where a host with a port is expected). The
+drivers call it before they read the URL, so that no later error shows the password (#309); its own
+messages don't quote the URL.
+
+A password that starts with a valid port number and a `/` can't be told from a host, a port and a
+database: `user:1234/rest@host` passes, unless another `/` follows the `@`.
+
+Params:
+    url = the connection URL, with its parameters
+    form = what the driver accepts before the first `/` or `?`
+
+Throws: `SQLException` for a `@` where it can end a password, or a port that isn't a valid number.
++/
+void checkUrlHost(string url, UrlHostForm form = UrlHostForm.plain) {
+    import std.algorithm.comparison : among;
+    import std.algorithm.searching : all, canFind, findSplit;
+    import std.array : split;
+    import std.ascii : isDigit;
+    import std.string : indexOf, indexOfAny, lastIndexOf;
+    import std.uni : toLower;
+
+    enum hint = "give the user and password as the parameters user and password, "
+        ~ "as in ?user=...,password=..., or as connection properties";
+    enum atError = "The URL has a '@' before the host: " ~ hint;
+    url = stripDdbcPrefix(url);
+    const start = url.indexOf("://");
+    auto query = (start >= 0 ? url[start + 3 .. $] : url[url.indexOf(':') + 1 .. $]).findSplit("?");
+    const slash = query[0].indexOfAny(form == UrlHostForm.userInfo ? "/" : "/\\");
+    string hosts = slash >= 0 ? query[0][0 .. slash] : query[0];
+    const string path = query[0][hosts.length .. $];
+
+    const at = hosts.lastIndexOf('@');
+    if (form == UrlHostForm.userInfo && at >= 0) {
+        // user:pass@word?...@host: the host found here would be a part of the password
+        enforce!SQLException(!query[2].canFind('@'), "The URL has a '@' both before and after the '?': "
+                ~ "percent-encode the special characters of the password, or " ~ hint);
+        hosts = hosts[at + 1 .. $];
+    }
+    // user:12/rest@host/db; a database name may have a @, but hardly a / after it. An instance has none.
+    const pathAt = path.indexOf('@');
+    enforce!SQLException(pathAt < 0 || form != UrlHostForm.odbc
+            && (!hosts.canFind(':') || path[pathAt .. $].indexOf('/') < 0), atError);
+
+    foreach (part; hosts.split(",")) {
+        // a @ at the start is libpq's abstract Unix socket
+        enforce!SQLException(part.lastIndexOf('@') <= 0, atError);
+        if (form == UrlHostForm.odbc) {
+            auto prefix = part.findSplit(":");
+            const protocol = prefix[0].toLower;
+            // admin is a likely user name: only with a port or an instance
+            if (protocol.among("tcp", "np", "lpc") && !prefix[2].all!isDigit
+                    || protocol == "admin" && (path.length || hosts.canFind(',')))
+                part = prefix[2];
+            if (isIPv6(part))
+                continue;
+        }
+        const close = part.startsWith("[") ? part.indexOf(']') : -1;
+        string port = part[close + 1 .. $].findSplit(":")[2]; // from the first colon: all of a password
+        enforce!SQLException(port.all!isDigit && (port.length < 5 || port.length == 5 && port <= "65535"),
+                "The port in the URL is not a valid number. If this is a password, "
+                ~ (form == UrlHostForm.userInfo ? "percent-encode its special characters, or " : "") ~ hint);
+    }
+}
+
+// Whether the text is an IPv6 address, with or without a zone (`fe80::1%eth0`)
+private bool isIPv6(string text) {
+    import std.algorithm.searching : all, canFind, count, findSplit;
+    import std.array : split;
+    import std.ascii : isHexDigit;
+
+    auto zone = text.findSplit("%");
+    if (zone[2].canFind(':'))
+        return false;
+    auto halves = zone[0].findSplit("::");
+    size_t groups;
+    foreach (half; [halves[0], halves[2]]) {
+        if (half.length == 0)
+            continue;
+        foreach (group; half.split(":")) {
+            if (group.length < 1 || group.length > 4 || !group.all!isHexDigit)
+                return false;
+            groups++;
+        }
+    }
+    return halves[1].length ? groups < 8 : groups == 8;
+}
+
+unittest {
+    import std.exception : assertNotThrown;
+    import std.string : indexOf;
+
+    with (UrlHostForm) {
+        void refused(string url, UrlHostForm form = plain) {
+            auto e = collectException!SQLException(checkUrlHost(url, form));
+            assert(e !is null, url);
+            foreach (secret; ["topsec", "ret@", "1234", "beef"])
+                assert(e.msg.indexOf(secret) < 0, e.msg);
+            assert(e.msg.indexOf("?user=") > 0, e.msg);
+        }
+
+        foreach (url; ["mysql://user:topsecret@host/db", "ddbc:mysql://user:topsecret@host:3306/db?x=1",
+                "mysql://user:topsecret", "mysql:user:topsecret@host", "mysql://user:topsec?x=ret@host/db",
+                "mysql://user:topsec/ret@host/db", "mysql://user:topsec:12/ret@host/db", "mysql://user@host/db",
+                "mysql://h1:3306,user:topsecret@h2/db", "mysql://@user:topsecret@host", "mysql://[::1]:topsec/db",
+                "mssql://admin:topsec/ret@host/db", "mssql://admin:topsec", "oracle://tcp:topsec?x=ret@host",
+                "oracle://scott:12345678/x@host/db", "mssql://sa:65536", "mssql://sa:1234/ret@host/db",
+                "pgnative://user:12,topsec/ret@host/db", "mssql://dba:cafe:beef/x@host/db",
+                "mssql://dba::beef/x", "mssql://dba:ab:%topsec/x@host"])
+            refused(url);
+        foreach (url; ["odbc://user:topsec?x=ret@host", "odbc://tcp:user:topsec?x=ret@host",
+                "odbc://admin:topsec?x=ret@host", "odbc://admin:topsec/ret@host", "odbc://dba:cafe:beef/x"])
+            refused(url, odbc);
+        // ClickHouse reads user:password@ itself, but not a password that is cut at a ?
+        foreach (url; ["clickhouse://user:topsec?x=ret@host/db", "clickhouse://admin:topsec?x=ret@host",
+                "clickhouse://user:to@topsec?x=ret@host/db", "clickhouse://user:to@topsec:beef?x=1"])
+            refused(url, userInfo);
+
+        void accepted(string url, UrlHostForm form = plain) {
+            assertNotThrown!SQLException(checkUrlHost(url, form), url);
+        }
+
+        foreach (url; ["mysql://host/db", "mysql://host:3306/db?user=u,password=a@b:c/d", "mysql://host?password=a@b",
+                "mysql://", "mysql:///db", "postgresql://h1:5432,h2,[::1]:65535/db", "postgresql://[fe80::1%eth0]/db",
+                "postgresql:///var/run/postgresql/db", "postgresql://@abstract/db", "pgnative://@sock1,@sock2/db",
+                "pgnative://db1:5432,@sock2/db", "sqlserver://host,1433/db", "sqlserver://host\\instance",
+                "mysql://host/a@b", "mysql://host:3306/a@b", "mysql://host:/db", "mysql://tcp:3306/db"])
+            accepted(url);
+        foreach (url; ["odbc://tcp:host,1433", "odbc://TCP:host,1433", "odbc://tcp:host", "odbc://admin:host/instance",
+                "odbc://admin:host\\instance", "odbc://Admin:host,1433", "odbc://fe80::ab/db", "odbc://tcp:::1,1433",
+                "odbc://1:2:3:4:5:6:7:8", "odbc://fe80::1%eth0", "odbc://?dsn=a@b", "odbc:", "odbc://np:\\\\host\\pipe",
+                "odbc://host:1433?password=a@b"])
+            accepted(url, odbc);
+        foreach (url; ["clickhouse://user:topsecret@host:9000/db", "clickhouse://user:pw@h1,[::1]:9001/db?x=1",
+                "clickhouse://host:9000/db?password=a@b", "clickhouse://user:to\\p@host/db"])
+            accepted(url, userInfo);
+    }
+}
+
+// every driver that is compiled in refuses such a URL without showing the password (#309)
+unittest {
+    import std.algorithm.searching : startsWith;
+    import std.string : indexOf;
+
+    foreach (scheme; ["mysql", "postgresql", "pgnative", "mssql", "sqlserver", "oracle", "odbc", "clickhouse"]) {
+        if (!DriverFactory.isRegistered(extractDriverNameFromURL(scheme ~ "://")))
+            continue;
+        foreach (rest; ["://user:topsecret@localhost:1/db", "://user:topsec?x=ret@localhost:1/db",
+                "://user:topsec/ret@localhost:1/db", "://user:topsec"]) {
+            if (scheme == "clickhouse" && rest.startsWith("://user:topsecret@"))
+                continue; // supported
+            auto e = collectException!Exception(createConnection(scheme ~ rest));
+            assert(e !is null && e.msg.indexOf("?user=") > 0, scheme ~ (e is null ? "" : ": " ~ e.msg));
+            for (Throwable t = e; t !is null; t = t.next)
+                assert(t.msg.indexOf("topsec") < 0 && t.msg.indexOf("ret@") < 0, scheme ~ ": " ~ t.msg);
+        }
+    }
+}
+
 /++
 Extracts the parameters of a URL (`...?key=value,key=value`, after the first
 `?`) into `params`, and strips them and the `ddbc:` prefix from `url`. A value
