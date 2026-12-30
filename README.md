@@ -320,6 +320,11 @@ The overall format is typically `[ddbc:]<DRIVER:>//[ HOSTNAME [ ,PORT ]] [ ? <PA
 `PARAMS`, after the first `?`, is a comma-separated list of `key=value` items. A value runs to the next comma: it
 may contain `=` and `?`, but not a comma, so pass such values (e.g. passwords) as connection properties. An item
 without `=` is an error; before ddbc 0.17 it was silently ignored.
+
+Give the user and password as parameters or properties, not before the host. `mysql://user:password@host/db` is
+refused, with an error that does not show the password. Only ClickHouse accepts this form: percent-encode special
+characters there, and pass parameters that contain a `@` as connection properties.
+
 The native drivers (ClickHouse, SQL Server, Oracle, PostgreSQL) merge the connection properties and the URL's
 parameters, and the URL wins, also when the two name an option differently (`uid` against `user`, `pwd`
 against `password`); Oracle's keys ignore case (#215).

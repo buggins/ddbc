@@ -765,6 +765,7 @@ version (USE_ODBC)
             this.params = params;
 
             //writeln("parsing url " ~ url);
+            checkUrlHost(url, UrlHostForm.odbc);
             extractParamsFromURL(url, this.params);
             //writeln(url);
 

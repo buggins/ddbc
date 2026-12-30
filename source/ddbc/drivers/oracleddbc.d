@@ -162,7 +162,7 @@ version (USE_ORACLE)
 
         string rest = stripDdbcPrefix(url);
         const scheme = rest.indexOf("://");
-        enforce!SQLException(scheme > 0, "Not an Oracle URL: " ~ url);
+        enforce!SQLException(scheme > 0, "Not an Oracle URL: it has no ://");
         rest = rest[scheme + 3 .. $];
         auto path = rest.findSplit("/");
         string hostPart = path[0];
@@ -174,7 +174,7 @@ version (USE_ORACLE)
         if (hostPart.startsWith("["))
         {
             const close = hostPart.indexOf(']');
-            enforce!SQLException(close > 0, "Invalid host in " ~ url);
+            enforce!SQLException(close > 0, "Invalid host in the URL: missing ]");
             host = hostPart[1 .. close];
             if (close + 1 < hostPart.length && hostPart[close + 1] == ':')
                 port = hostPart[close + 2 .. $];
@@ -466,6 +466,7 @@ version (USE_ORACLE)
                     "transport_connect_timeout": "connect_timeout"];
             }
 
+            checkUrlHost(url);
             string[string] all = mergeUrlParams(url, params, true, aliases());
             auto options = optionsFromUrl(url, all, autoCommit);
             try

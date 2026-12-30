@@ -126,7 +126,7 @@ version (USE_PGNATIVE)
 
         string rest = stripDdbcPrefix(url);
         const scheme = rest.indexOf("://");
-        enforce!SQLException(scheme > 0, "Not a PostgreSQL URL: " ~ url);
+        enforce!SQLException(scheme > 0, "Not a PostgreSQL URL: it has no ://");
         rest = rest[scheme + 3 .. $];
         auto path = rest.findSplit("/");
         string[string] p;
@@ -141,7 +141,7 @@ version (USE_PGNATIVE)
             if (part.startsWith("["))
             {
                 const close = part.indexOf(']');
-                enforce!SQLException(close > 0, "Invalid host in " ~ url);
+                enforce!SQLException(close > 0, "Invalid host in the URL: missing ]");
                 host = part[1 .. close];
                 if (close + 1 < part.length && part[close + 1] == ':')
                     port = part[close + 2 .. $];
@@ -470,6 +470,7 @@ version (USE_PGNATIVE)
                     "auto_commit": "auto_commit", "autocommit": "auto_commit"];
             }
 
+            checkUrlHost(url);
             string[string] all = mergeUrlParams(url, params, false, aliases());
             auto options = optionsFromUrl(url, all, autoCommit);
             try

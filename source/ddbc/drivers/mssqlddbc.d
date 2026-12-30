@@ -138,7 +138,7 @@ version (USE_MSSQL)
 
         string rest = stripDdbcPrefix(url);
         const scheme = rest.indexOf("://");
-        enforce!SQLException(scheme > 0, "Not a SQL Server URL: " ~ url);
+        enforce!SQLException(scheme > 0, "Not a SQL Server URL: it has no ://");
         rest = rest[scheme + 3 .. $];
         auto path = rest.findSplit("/");
         string hostPart = path[0];
@@ -156,7 +156,7 @@ version (USE_MSSQL)
         else if (hostPart.startsWith("["))
         {
             const close = hostPart.indexOf(']');
-            enforce!SQLException(close > 0, "Invalid host in " ~ url);
+            enforce!SQLException(close > 0, "Invalid host in the URL: missing ]");
             host = hostPart[1 .. close];
             if (close + 1 < hostPart.length && hostPart[close + 1] == ':')
                 port = hostPart[close + 2 .. $];
@@ -558,6 +558,7 @@ version (USE_MSSQL)
                     "trusted_connection": "trusted_connection", "integrated_security": "trusted_connection"];
             }
 
+            checkUrlHost(url);
             string[string] all = mergeUrlParams(url, params, false, aliases());
             auto options = optionsFromUrl(url, all);
             try
