@@ -1009,11 +1009,19 @@ unittest {
     foreach (scheme; ["mysql", "postgresql", "pgnative", "mssql", "sqlserver", "oracle", "odbc", "clickhouse"]) {
         if (!DriverFactory.isRegistered(extractDriverNameFromURL(scheme ~ "://")))
             continue;
+        Driver driver;
+        try {
+            driver = DriverFactory.createDriverForURL(scheme ~ "://");
+        } catch (Exception e) {
+            // creating the libpq driver loads the library, which may be missing or for another architecture
+            assert(scheme == "postgresql", scheme ~ ": " ~ e.msg);
+            continue;
+        }
         foreach (rest; ["://user:topsecret@localhost:1/db", "://user:topsec?x=ret@localhost:1/db",
                 "://user:topsec/ret@localhost:1/db", "://user:topsec"]) {
             if (scheme == "clickhouse" && rest.startsWith("://user:topsecret@"))
                 continue; // supported
-            auto e = collectException!Exception(createConnection(scheme ~ rest));
+            auto e = collectException!Exception(driver.connect(scheme ~ rest, null));
             assert(e !is null && e.msg.indexOf("?user=") > 0, scheme ~ (e is null ? "" : ": " ~ e.msg));
             for (Throwable t = e; t !is null; t = t.next)
                 assert(t.msg.indexOf("topsec") < 0 && t.msg.indexOf("ret@") < 0, scheme ~ ": " ~ t.msg);
