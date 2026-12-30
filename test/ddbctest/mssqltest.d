@@ -489,6 +489,9 @@ version (USE_MSSQL) {
             assertTrue(rs.isNull(17));
             assertEquals(Variant(true), rs.getVariant(2));
             assertEquals(typeid(Decimal), rs.getVariant(6).type);
+            // without const, or get!long would refuse it (buggins/mssql-native#93)
+            assertEquals(long.max, rs.getVariant(5).get!long);
+            assertEquals(-0.1, rs.getVariant(8).get!double);
             assertFalse(rs.isLast());
 
             assertTrue(rs.next());
