@@ -358,6 +358,9 @@ turns it into a double, which loses the low bits (#295). When the database itsel
 store them as text, and read them with `getString` and `to!ulong`: `getUlong` gets SQLite's conversion of the text,
 which stops at `long.max`.
 
+A column of any type can hold any 64-bit integer. `getInt`, `getUbyte` and the like throw an `SQLException` for one that
+doesn't fit in their type (#317).
+
 With auto-commit off, SQLite may roll the transaction back by itself after some errors (`SQLITE_FULL`,
 `SQLITE_IOERR`, `SQLITE_NOMEM`, `SQLITE_INTERRUPT`). The driver then refuses to start further statements, `commit()` and
 `setAutoCommit(true)` until `rollback()`, instead of letting them run in auto-commit mode. The same happens when a

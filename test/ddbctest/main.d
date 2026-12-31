@@ -11,7 +11,8 @@ import std.variant;
 import std.stdio;
 
 import dunit;
-import std.exception : assertThrown;
+import std.exception : assertThrown, collectExceptionMsg;
+import std.algorithm.searching : canFind;
 import std.typecons : Nullable;
 import ddbc.test.common : DdbcTestFixture, checkDecimalRoundTrip, checkPoolEndsSqlTransaction;
 import ddbc.core : Connection, Decimal, PreparedStatement, Statement, SQLException, TransactionIsolation;
@@ -30,6 +31,45 @@ class SQLiteTest : DdbcTestFixture {
             "CREATE TABLE my_first_test (id INTEGER PRIMARY KEY, name VARCHAR(255) NOT NULL)",
             "DROP TABLE IF EXISTS my_first_test"
         );
+    }
+
+    /// An integer that doesn't fit the getter's type is an error; it was cut off (#317).
+    @Test
+    public void testNarrowIntegers() {
+        Statement stmt = conn.createStatement();
+        scope(exit) stmt.close();
+
+        void check(T)(string getter, T delegate(ddbc.core.ResultSet) get) {
+            ddbc.core.ResultSet read(long value) {
+                auto rs = stmt.executeQuery("SELECT " ~ value.to!string ~ " AS amount");
+                assertTrue(rs.next());
+                return rs;
+            }
+            foreach (T limit; [T.min, T.max]) {
+                auto rs = read(limit);
+                scope(exit) rs.close();
+                assertEquals(limit, get(rs));
+            }
+            foreach (long outside; [long(T.min) - 1, long(T.max) + 1, long.min, long.max]) {
+                auto rs = read(outside);
+                scope(exit) rs.close();
+                const message = collectExceptionMsg!SQLException(get(rs));
+                assertTrue(message.canFind("amount") && message.canFind(outside.to!string), getter ~ ": " ~ message);
+                assertEquals(outside, rs.getLong(1)); // the row can still be read
+            }
+        }
+        check!byte("getByte", rs => rs.getByte(1));
+        check!ubyte("getUbyte", rs => rs.getUbyte(1));
+        check!short("getShort", rs => rs.getShort(1));
+        check!ushort("getUshort", rs => rs.getUshort(1));
+        check!int("getInt", rs => rs.getInt(1));
+        check!uint("getUint", rs => rs.getUint(1));
+
+        auto rs = stmt.executeQuery("SELECT NULL");
+        scope(exit) rs.close();
+        assertTrue(rs.next());
+        assertEquals(0, rs.getInt(1));
+        assertTrue(rs.wasNull());
     }
 
     /// Date and time text SQLite holds, read by its structure (#225); setSysTime stores UTC with Z.

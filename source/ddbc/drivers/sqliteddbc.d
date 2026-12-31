@@ -1377,26 +1377,36 @@ version(USE_SQLITE) {
             return *p + 1;
         }
 
+        /// The integer of a column as a `T`. SQLite's columns take any 64-bit integer, whatever their type: one that doesn't
+        /// fit is an error, not another number (#317).
+        private T narrowInteger(T)(int columnIndex) {
+            const value = getLong(columnIndex);
+            if (value < T.min || value > T.max)
+                throw new SQLException("Cannot convert field " ~ to!string(columnIndex) ~ ", "
+                        ~ metadata.getColumnName(columnIndex) ~ ": " ~ to!string(value) ~ " doesn't fit in " ~ T.stringof);
+            return cast(T) value;
+        }
+
         override bool getBoolean(int columnIndex) {
             return getLong(columnIndex) != 0;
         }
         override ubyte getUbyte(int columnIndex) {
-            return cast(ubyte)getLong(columnIndex);
+            return narrowInteger!ubyte(columnIndex);
         }
         override byte getByte(int columnIndex) {
-            return cast(byte)getLong(columnIndex);
+            return narrowInteger!byte(columnIndex);
         }
         override short getShort(int columnIndex) {
-            return cast(short)getLong(columnIndex);
+            return narrowInteger!short(columnIndex);
         }
         override ushort getUshort(int columnIndex) {
-            return cast(ushort)getLong(columnIndex);
+            return narrowInteger!ushort(columnIndex);
         }
         override int getInt(int columnIndex) {
-            return cast(int)getLong(columnIndex);
+            return narrowInteger!int(columnIndex);
         }
         override uint getUint(int columnIndex) {
-            return cast(uint)getLong(columnIndex);
+            return narrowInteger!uint(columnIndex);
         }
         override long getLong(int columnIndex) {
             checkClosed();
